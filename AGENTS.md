@@ -1,11 +1,11 @@
 # compelem — AI 速查手册
 
-> 本文件面向 AI 编码助手。内容依据 `src/` 源码逐条核实（对应 **v0.30.0-beta.13** working tree），**读取本文件即可获得完整公开 API，无需扫描包源码**。
+> 本文件面向 AI 编码助手。内容依据 `src/` 源码逐条核实（对应 **v0.30.0-beta.14** working tree），**读取本文件即可获得完整公开 API，无需扫描包源码**。
 > 信息不足时按文末「深入阅读」指引查阅，不要盲目 grep 整个包。
 
 ## 概览
 
-- **compelem** v0.30.0-beta.13（MIT，作者 holyhigh2）：现代化、响应式、轻量的 WebComponent 开发库，基于 Class + 装饰器构建。
+- **compelem** v0.30.0-beta.14（MIT，作者 holyhigh2）：现代化、响应式、轻量的 WebComponent 开发库，基于 Class + 装饰器构建。
 - TypeScript 编写；发布入口由 `package.json` `exports` 条件映射：`development` → `dist-dev/`，`production`/默认 → `dist/index.esm.js` / `index.cjs.js`，类型 `dist/index.d.ts`。**`myfx` 是 peerDependency（`^2.0.0`），构建时作 external 处理、不打包进产物**——宿主工程必须自装，切勿假设 compelem 已内联它。配套编译插件 `@compelem/compiler` 同样把 `myfx` 声明为 peerDependency（源码 `codegen/template-dom.ts`、`codegen/attr-name.ts` 直接 `from 'myfx'` 导入），宿主工程也需自装。
 - 使用前提：TypeScript 需开启 `experimentalDecorators: true`；**必须挂载编译插件 `@compelem/compiler`（`compelemCompiler()` Vite 插件，仓库 `F:\github\compelem-compiler`）**——装饰器语义全部由编译期前移，运行时装饰器是 no-op 存根，约定违规仅由编译期报错。
 - 本仓库脚本：`npm run build`（= `build:prod` 压缩 + `build:dev` 未压缩，产物 `dist/` 与 `dist-dev/`）· `npm run typecheck`（tsc --noEmit）。`npm pack` / `npm publish` 前由 `prepack` 自动跑 `typecheck + build`——`dist*` 被 gitignore，不重建就可能把旧产物发出去。**本仓库不依赖 `@compelem/compiler`，也没有 dev 页/探针页**——`dev/` 与 Vite 调试配置已外移到兄弟仓库 `F:\github\compelem-harness`（private 项目：`npm run dev` 起 :8818，`compelem` 与 `compelem/src` 两个说明符都精确别名指向 `../compelem/src/index.ts`——同一文件保证单运行期实例；`npm run dev:dist` 起 :8819，同一批页面与探针脚本，但两个别名都改指 `../compelem/dist/index.esm.js`，用于验证发布物。**必须锁步本地**：占位符等编译契约在发布版与 working tree 间不兼容，裸 `compelem` 落回 node_modules 旧发布版会静默失效）。⚠️ `npm run lint` 的 eslint 配置是旧格式（会报 config migration 错误），不要依赖。⚠️ 宿主若挂了删除保护（如 WorkBuddy 的 safe-delete shim），`emptyOutDir` 批量清理 `dist` 会失败且**可能只删掉一半产物**；此时先 `cp -r dist ../dist-snapshot` 留快照，再用 `npx vite build --mode production --emptyOutDir false` 覆盖重建（`dist*` 被 gitignore，没有第二份拷贝）。
@@ -62,7 +62,7 @@ render(): Template | null {
 选项类型（均已导出，权威定义在 `src/types.ts`）：
 
 - `PropOption`: `{ type?, required?, model?, attribute?(默认 true), shallow?, hasChanged?(nv, ov, chain, subNv, subOv), converter?(stringValue => any), isValid?(value, props?) }`
-  - `model: true` → 赋值走 `writeModelProp`（`events/event.ts`，包根导出）按宿主三路分派：①父端接了 `update:xxx`（父组件的 `_subComponentEventMap` 里该节点有记录）⇒ 只 emit 不写本地；②没人接 ⇒ 本地兜底；③没人接但有 `emit-native` 特性 ⇒ 本地兜底 + 发原生 CustomEvent。判据是「有没有人注册监听」而非「有没有父组件」
+  - `model: true` → 赋值走 `writeModelProp`（`events/event.ts`，包根导出）按宿主三路分派：①父端接了 `update:xxx`（父组件的 `_subComponentEventMap` 里该节点有记录）⇒ 只 emit 不写本地；②没人接 ⇒ 本地兜底；③没人接但有 `emit-native` 特性 ⇒ 本地兜底 + 发原生 CustomEvent。同值（`Object.is`）直接跳过，防原生监听回写自激。判据是「有没有人注册监听」而非「有没有父组件」
 - `StateOption`: `{ shallow?, hasChanged?(...) }`。**`{prop: 'x'}` 已废弃**——用初始化器播种：`@state page = this.pageSize`（播种发生在 props 落定之后）；写 `@state({prop})` 会被编译期报 `E-STATE-ARG`。`options` 里也不支持 `type` / `defaultValue`（`E-FIELD-ARG`）
 - `WatchOptions`: `{ immediate?, deep?, once? }`
 - `Csscope`: `INNER`('inner' 组件内/shadowDOM) | `HOST`('host' 宿主) | `GLOBAL`('global' document)
@@ -138,11 +138,11 @@ ${forEach(rows, r => r.id, r => h`<li>…</li>`, { enter: 'fade', leave: 'fade',
 - `createResource<T>(loader, source?, opts?): Resource<T>` — 命令式异步资源，`@resource` 的底层（`src/resource.ts`）。5 态 `idle / loading / refreshing / ok / error`；`load()` 是**首拉与刷新同一个入口**（`immediate:false` 靠它转正），返回结算 promise、**不 reject**（结果读 `data`、失败读 `error`）；换参时 abort 旧请求 + `seq` 丢弃迟到响应；`refreshing` 期保留旧值但**那个值属于上一次成功的参数**。超时的 `error` 是 `RESOURCE_TIMEOUT`（symbol，框架不写文案）。`opts`: `{ timeout?(不设=不限时), track?, immediate? }`。`@resource` 的视图成员：`data / status / error / busy / load()`，`busy = loading || refreshing`（**不是** `status === 'loading'`）
 - 信号原语（`src/signal.ts`，包根导出）：`signal(initial)` · `computed(fn)`（包根导出名为 `signalComputed`，避免与装饰器 `@computed` 撞名）· `effect(fn, opts?: { asChild?: boolean })` → `EffectNode`（`node.run()` 手动重跑、`node.dispose()`、`node.disposed`）· `batch(fn)` · `onCleanup(fn)` · `flushSync()` · `untrack(fn)` · `onEffectError(cb: (err, effect?) => void)`（登记 effect 运行期异常的全局处理器；异常被隔离不中断本轮其余 effect，未登记任何处理器时 `console.error` 兜底）
 - `defineComponents()` — 注册所有 `@tag`（非 immediate）组件；`defineComponentsSubset(names: string[])` — 按需注册子集（宿主只用少部分组件时省启动开销）
-- `writeModelProp(key, v, comp)` / `hasEmitListener(comp, node, evName)` / `hasModelListener(key, comp)` — model 三路分派原语（编译注入的 prop setter 直调）
+- `writeModelProp(key, v, comp)` / `hasEmitListener(comp, node, evName)` / `hasModelListener(key, comp)` — model 三路分派原语（编译注入的 prop setter 直调；同值早退）
 - `slotOriginOf(fn): SlotOrigin \| undefined` / `type SlotOrigin { owner, subId, fx?, bv? }` — 插槽钩子出处查询（见下）
 - **DevTools**：`src/devtools.ts` 在模块加载期自动 `installCompElemDevtools()`——零公开 API 面，挂 `globalThis`、给 `documentElement` 打 `data-compelem` 标记；DEV 下扩展未安装时 `notifyDevtoolsMissing()` 出提示（可用 `__COMPELEM_DEVTOOLS_NO_HINT__` 关闭）
 
-内部导出（面向框架/编译产物，业务代码勿直接使用）：`render/render.ts` 的 `buildStaticView`/`renderTemplate`/`convertTemplateMeta`/`buildSubTemplateView`/`resolveSubTemplateMeta` 等；`render/walk.ts` 的 `walkSplitText`（innerHTML 快路径的文本拆分**机械执行器**：分段/trim/空段丢弃语义全在编译期算成 `splitPlan` 偏移量计划，经 `CompElem._ceWalkSplit(f, nodes, plan)` 三参转发——签名是编译器契约，两侧必须同步改。**双向版本守卫**：产物侧在 walk 前校验 `this._ceWalkSplit.length === 3`，旧运行时两参方法会静默忽略 plan，不匹配即抛可读错误；运行时侧对 plan 缺失/条目缺失抛错、DEV 下断言计划被完全消费。元数即契约版本，无额外标记字段。**占位符 token 自 beta.14 起为三明治形 `⟬ĊN⟭`**（`constants.ts` 的 `PLACEHOLDER_OPEN`/`PLACEHOLDER_CLOSE`，旧形 `⟬Ċ⟭N` 会被尾随字面数字粘连索引）；元数守卫探测不到格式错配（签名相同、正则不命中 → 静默不拆分），编译器与运行期必须锁步同版本）；`render/write.ts` 的 `wText/wAttr/wAttrT/wToggleProp/wProp/wCssVars/t2s`（编译产物直调的 DOM 写入器；`wClass/wStyle/wShow` 仍导出但编译器已不再 emit，属 legacy）；`directive/index.ts` 的 `execEach/execCond/execDir` 与 `directive()`；`utils.ts` 的 `showError/showTagError/_queryGet/_observedAttrs/convertValue/getCssVarKey/memo` 等；`helpers.ts` 的 `CssHelper/CompElemHelper`；`utils.ts` 的 `applyClassDiff/applyStyleDiff`（class/style diff 写入门，Bind 与 Classes/Styles 共用）；`config.ts` 的 `getBaseSheets/getDefaultCss/getDefaultComponentProps`。CompElem 实例另有编译产物调用的 `_bindSlot/_updateSlot/_regViewEffect/_ceWalkSplit` 等。
+内部导出（面向框架/编译产物，业务代码勿直接使用）：`render/render.ts` 的 `buildStaticView`/`renderTemplate`/`convertTemplateMeta`/`buildSubTemplateView`/`resolveSubTemplateMeta` 等；`render/walk.ts` 的 `walkSplitText`（innerHTML 快路径的文本拆分**机械执行器**：分段/trim/空段丢弃语义全在编译期算成 `splitPlan` 偏移量计划，经 `CompElem._ceWalkSplit(f, nodes, plan)` 三参转发——签名是编译器契约，两侧必须同步改。**双向版本守卫**：产物侧在 walk 前校验 `this._ceWalkSplit.length === 3`，旧运行时两参方法会静默忽略 plan，不匹配即抛可读错误；运行时侧对 plan 缺失/条目缺失抛错、DEV 下断言计划被完全消费。元数即契约版本，无额外标记字段。**占位符 token 自 beta.13 起为三明治形 `⟬ĊN⟭`**（`constants.ts` 的 `PLACEHOLDER_OPEN`/`PLACEHOLDER_CLOSE`，旧形 `⟬Ċ⟭N` 会被尾随字面数字粘连索引）；元数守卫探测不到格式错配（签名相同、正则不命中 → 静默不拆分），编译器与运行期必须锁步同版本）；`render/write.ts` 的 `wText/wAttr/wAttrT/wToggleProp/wProp/wCssVars/t2s`（编译产物直调的 DOM 写入器；`wClass/wStyle/wShow` 仍导出但编译器已不再 emit，属 legacy）；`directive/index.ts` 的 `execEach/execCond/execDir` 与 `directive()`；`utils.ts` 的 `showError/showTagError/_queryGet/_observedAttrs/convertValue/getCssVarKey/memo` 等；`helpers.ts` 的 `CssHelper/CompElemHelper`；`utils.ts` 的 `applyClassDiff/applyStyleDiff`（class/style diff 写入门，Bind 与 Classes/Styles 共用）；`config.ts` 的 `getBaseSheets/getDefaultCss/getDefaultComponentProps`。CompElem 实例另有编译产物调用的 `_bindSlot/_updateSlot/_regViewEffect/_ceWalkSplit` 等。
 
 ### 指令点的运行期分派（三入口，`directive/index.ts`）
 
@@ -160,13 +160,13 @@ ${forEach(rows, r => r.id, r => h`<li>…</li>`, { enter: 'fade', leave: 'fade',
 
 `slots`（`Record<string, Node[]>`，无名插槽为 `default`）由**构造器装到具体子类的原型**上（读内部 `__s.slots` 信号，模板里 `this.slots.xxx` 可作依赖源）；基类只留 `declare slots` 类型声明。**子类类体自己声明 `get slots()` 会顶掉框架实现、恒读空桩**——不要在子类写 slots 访问器。
 
-方法：`emit(evName, arg?, event?)` · `nextTick(cbk)` · `forceUpdate()` · `updateProps(props, force?)` · `insertStyleSheet(sheet): CSSStyleSheet \| null`（动态模板按调用点 strings 去重：重复调用复用同一张表并 `replaceSync` 最新文本，不重复 adopt） · `getSubViewNodes(tmplFn, ...args): Node[]`（把已编译子模板回调渲染成节点；回调必须带 provenance——经 `slot()` 登记，否则 DEV 报错返回 `[]`）· `destroy()` = `__freeze()` + `__finalize()`
+方法：`emit(evName, arg?, event?)` · `on(evName, cb)` · `once(evName, cb)` · `off(evName, cb?)` · `nextTick(cbk)` · `forceUpdate()` · `updateProps(props, force?)` · `insertStyleSheet(sheet): CSSStyleSheet \| null`（动态模板按调用点 strings 去重：重复调用复用同一张表并 `replaceSync` 最新文本，不重复 adopt） · `getSubViewNodes(tmplFn, ...args): Node[]`（把已编译子模板回调渲染成节点；回调必须带 provenance——经 `slot()` 登记，否则 DEV 报错返回 `[]`）· `destroy()` = `__freeze()` + `__finalize()`
 
 `emit()` 把 `event`（传入时）与 `target`（组件实例）挂到 `arg` 上；`target` 是**不可枚举**属性，读取正常，但 `JSON.stringify(arg)` 不会因实例更新树的 `parent ↔ children` 成环而抛 TypeError。
 
 `@query(selector, QueryCache.ONCE)` 只缓存首次查到的**非空**结果；空结果（节点尚未出现）不占缓存。未传 ONCE 时每次重查且不写缓存。`isMounted` 为 false 时 `_queryGet` 直接返回 `undefined` 且不写缓存。
 
-销毁拆两段：`__freeze()` 只停「响应能力」（`beforeDestroyed()` → 事件 → 视图/setup effect → 资源），**DOM 与 shadow 原样保留**；`__finalize()` 才清 shadow/槽、`remove()`、触发 `destroyed()`。`isDestroyed` 在 freeze 后即为 true（离场动画期间组件已不可用）。`isMounted` 是「DOM 可用」判据，在 `__finalize()` 里随 DOM 拆解清零——freeze 期间仍为 true（shadow 未拆、可读），销毁落定后为 false，与 @query 门控一致。离场路径由 `commitRemove` 与 `#updateSlot` 的离场分支调 `freezeSubComponents()` 冻结整棵子树，动画结束后 `destroy()` 收尾。
+销毁拆两段：`__freeze()` 只停「响应能力」（`beforeDestroyed()` → 事件 → 视图/setup effect → 资源），**DOM 与 shadow 原样保留**；`__finalize()` 才清 shadow/槽、`remove()`、触发 `destroyed()`。`isDestroyed` 在 freeze 后即为 true（离场动画期间组件已不可用）。`isMounted` 是「DOM 可用」判据，在 `__finalize()` 里随 DOM 拆解清零——freeze 期间仍为 true（shadow 未拆、可读），销毁落定后为 false，与 @query 门控一致。离场路径由 `commitRemove` 与 `#updateSlot` 的离场分支调 `freezeSubComponents()` 冻结整棵子树，动画结束后 `destroy()` 收尾。实例订阅（`on/once/off`）的表随 `__freeze()` 清空，`emit()` 在 `isDestroyed` 后直接返回；若订阅方先于发射方销毁，需由订阅方在 `beforeDestroyed()` 里 `off()`（EventEmitter 标准契约）。
 
 清理链全程异常隔离：`beforeDestroyed()` 与嵌套子组件的用户钩子抛错时记一条错误日志并继续释放，不跳过后续步骤（否则组件会停在「已销毁、仍响应、元素不消失」的僵尸态）；`__freeze()` / `__finalize()` 各自用 try/finally 保证状态与 DOM 落定；批量移除路径（`DomUtil.clear` / `commitRemove` / `UpdatePoint.destroy`）逐个隔离，单个节点抛错不会让同批其余节点留在文档里。`destroyed()` 位于清理末尾，异常在清理完成后照常上抛。
 
@@ -186,7 +186,7 @@ ${forEach(rows, r => r.id, r => h`<li>…</li>`, { enter: 'fade', leave: 'fade',
 
 1. **原生事件**：`<div @click>` → 回调收原生 Event
 2. **扩展原生事件**（`events/extends.ts`）：`resize`（ResizeObserver）· `outside[.mousedown/mouseup/click/dblclick]`（默认 click）· `mutate[.attr/child/char/tree]`（MutationObserver，必须带修饰符，裸 `@mutate` 报 `E-MUTATE-MODIFIER`）。mutate 回调 detail 含 `type`（attr/child/char）、`target`、`deep`（是否深层变动）；`.attr`/`.child` 只收浅层，`.char` = 直接文本子节点（浅语义，observe 自动开 subtree——characterData 变动发生在 Text 子节点上，不开 subtree 一条记录都收不到），`.tree` 全收。组合修饰符（`@mutate.tree.attr.child`）把同一 handler 登记进多个槽，运行期**按记录去重**（每条记录只调一次），回调内按 `type + deep` 分支
-3. **组件事件**：`emit()` 运行期**不校验** `@emits`；`@emits` 决定的是「父端能否用 `@xxx` 绑定」——未声明的名字会被 `registerEvent` 当原生事件监听（`matchEmit` 沿父类链查 `DefinitionCompEmitMap`，支持通配 `update:*`）。`emit()` 无 `wrapperComponent` 时直接 `return`（事件丢弃）；宿主带 `emit-native` 特性时改走 `dispatchEvent(new CustomEvent(...))`（`bubbles:false, composed:false, cancelable:true`，载荷在 `detail`）。处理器登记在**写回调的那个组件**（provenance owner）的 `_subComponentEventMap` 上，key 是子节点本身（`WeakMap`）：节点回收即释放，移除路径上不需要显式清理；插槽内容登记在父组件、宿主自己的子节点登记在宿主，两边互不可见
+3. **组件事件**：`emit()` 运行期**不校验** `@emits`；`@emits` 决定的是「父端能否用 `@xxx` 绑定」——未声明的名字会被 `registerEvent` 当原生事件监听（`matchEmit` 沿父类链查 `DefinitionCompEmitMap`，支持通配 `update:*`）。`emit()` 无 `wrapperComponent` 时模板通道无人接收（`on()` 订阅者仍会收到）；宿主带 `emit-native` 特性时改走 `dispatchEvent(new CustomEvent(...))`（`bubbles:false, composed:false, cancelable:true`，载荷在 `detail`）。另有实例订阅通道 `on/once/off`（回调收 emit 载荷对象），与模板绑定互不影响，供「监听方不是渲染 owner」的场景使用。处理器登记在**写回调的那个组件**（provenance owner）的 `_subComponentEventMap` 上，key 是子节点本身（`WeakMap`）：节点回收即释放，移除路径上不需要显式清理；插槽内容登记在父组件、宿主自己的子节点登记在宿主，两边互不可见
 
 事件修饰符（`.` 连接，可组合）：通用 `debounce:100/throttle:100/once/capture/passive`；原生 `stop/prevent/self`；鼠标 `left/right/middle`；键盘 `ctrl/alt/shift/meta`（可组合）+ `esc/字母...`（并列可选、不可组合）。跨框架（React/Vue）时给标签加 `emit-native` 属性把组件事件转 CustomEvent。
 

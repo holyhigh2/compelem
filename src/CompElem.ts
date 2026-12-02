@@ -173,6 +173,9 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
    */
   _subComponentEventMap = new WeakMap<Element, Record<string, Function>>()
 
+  /** `on()/once()` 登记的实例订阅 */
+  #emitListeners = new Map<string, Array<{ fn: (arg: Record<string, any>) => any; once: boolean }>>()
+
   get [Symbol.toStringTag]() {
     return this.constructor.name;
   }
@@ -407,6 +410,10 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
       } catch (err) {
         showError(`<${this.tagName.toLowerCase()}> beforeDestroyed()`, err)
       }
+
+      // 实例订阅随冻结释放：此后 emit 不再投递，发射方也不再强持有订阅方闭包。
+      // 「订阅方先于发射方销毁」仍需订阅方自行 off()（EventEmitter 标准契约）。
+      this.#emitListeners.clear()
 
       //events
       releaseEventHandlers(this)
@@ -1343,6 +1350,8 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
     arg: Record<string, any> = {},
     event?: Event
   ) {
+    // 冻结/销毁后不再对外投递：回调此时可能已绑定已拆解的 DOM
+    if (this.isDestroyed) return
     if (event) {
       arg.event = event;
     }
@@ -1364,12 +1373,75 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
           detail: arg,
         })
       );
-    } else {
-      if (!this.wrapperComponent) {
-        return
-      }
+    } else if (this.wrapperComponent) {
       emitEvent(this.wrapperComponent, this, evName, arg)
     }
+
+    this.#emitToListeners(evName, arg)
+  }
+
+  /**
+   * 订阅组件事件
+   *
+   * @param evName 事件名称
+   * @param cb 处理器
+   */
+  on(evName: string, cb: (arg: Record<string, any>) => any): this {
+    let list = this.#emitListeners.get(evName)
+    if (!list) this.#emitListeners.set(evName, list = [])
+    list.push({ fn: cb, once: false })
+    return this
+  }
+
+  /**
+   * 订阅一次组件事件，触发后自动解除
+   *
+   * @param evName 事件名称
+   * @param cb 处理器
+   */
+  once(evName: string, cb: (arg: Record<string, any>) => any): this {
+    let list = this.#emitListeners.get(evName)
+    if (!list) this.#emitListeners.set(evName, list = [])
+    list.push({ fn: cb, once: true })
+    return this
+  }
+
+  /**
+   * 解除组件事件订阅
+   *
+   * @param evName 事件名称
+   * @param cb 省略时移除该事件的全部订阅
+   */
+  off(evName: string, cb?: (arg: Record<string, any>) => any): this {
+    const list = this.#emitListeners.get(evName)
+    if (!list) return this
+    if (!cb) {
+      this.#emitListeners.delete(evName)
+      return this
+    }
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].fn === cb) list.splice(i, 1)
+    }
+    if (!list.length) this.#emitListeners.delete(evName)
+    return this
+  }
+
+  #emitToListeners(evName: string, arg: Record<string, any>) {
+    const list = this.#emitListeners.get(evName)
+    if (!list?.length) return
+    for (const item of list.slice()) {
+      if (item.once) {
+        const i = list.indexOf(item)
+        if (i > -1) list.splice(i, 1)
+      }
+      try {
+        item.fn.call(this, arg)
+      } catch (err) {
+        // 单个订阅者抛错不能中断同批其余订阅者
+        showError(`emit listener '${evName}'`, err)
+      }
+    }
+    if (!list.length) this.#emitListeners.delete(evName)
   }
   /**
    * 下一帧执行

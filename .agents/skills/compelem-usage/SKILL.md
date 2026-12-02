@@ -246,8 +246,10 @@ Keys are camelCased and kebab-cased into global (unprefixed) custom properties w
 `model: true` sets three-way dispatch (`writeModelProp`):
 
 1. Parent listens `update:xxx` → **emit only**, don't write locally (parent is authoritative and may clamp/format).
-2. Nobody listens → **write locally** (otherwise the value evaporates; `emit()` returns early without a `wrapperComponent`).
+2. Nobody listens → **write locally** (otherwise the value evaporates; with no `wrapperComponent` no template owner receives `update:xxx`).
 3. Nobody listens but the host has `emit-native` → **write locally + dispatch a native `CustomEvent`**.
+
+Unchanged values (`Object.is`) short-circuit before all three: a native listener writing the same value back would otherwise re-enter the setter and loop synchronously.
 
 The criterion is "is anyone registered as a listener", not "is there a parent component".
 
@@ -276,6 +278,8 @@ h`<my-comp @change="${handler}">`
 Delegation details: `focus`/`blur`/`visibilitychange`/`wheel` always dispatch in the capture phase; `mouseenter`/`mouseleave`/`pointerenter`/`pointerleave` are not delegated; `scroll` and other element-level events are registered individually; everything else delegates on `renderRoot` with separate capture/bubble buckets.
 
 Cross-framework: add the `emit-native` attribute so `emit()` dispatches `new CustomEvent(name, { bubbles:false, composed:false, cancelable:true, detail: arg })`.
+
+When the listener is not the rendering owner (container listening to slotted children, imperatively created components, nodes moved by a portal), subscribe on the instance instead: `node.on(name, arg => …)`, `node.once(name, cb)`, `node.off(name, cb?)`. Callbacks receive the emitted payload object (not a DOM Event), and instance subscriptions coexist with template `@xxx` bindings. Subscriptions are cleared when the emitter's `__freeze()` runs (an `emit()` after destroy delivers nothing); if the subscriber is destroyed first, call `off()` in its `beforeDestroyed()`.
 
 ---
 

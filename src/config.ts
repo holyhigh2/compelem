@@ -13,18 +13,20 @@ let DefaultComponentProps: Record<string, Record<string, any>> = {}
  * @param options
  */
 export function setDefaults(options: DefaultProps) {
-  DefaultCss = flatMap<CssTemplate | string | CSSStyleSheet, CSSStyleSheet>(options.css!, c => {
-    if (c instanceof CssTemplate) {
-      return sheetOfCssTemplate(c)
-    } else if (isString(c)) {
-      let sheet = new CSSStyleSheet();
-      sheet.replaceSync(c)
-      return sheet
-    } else if (c instanceof CSSStyleSheet) {
-      return c
-    }
-    return []
-  })
+  if (options.css !== undefined) {
+    DefaultCss = flatMap<CssTemplate | string | CSSStyleSheet, CSSStyleSheet>(options.css, c => {
+      if (c instanceof CssTemplate) {
+        return sheetOfCssTemplate(c)
+      } else if (isString(c)) {
+        let sheet = new CSSStyleSheet();
+        sheet.replaceSync(c)
+        return sheet
+      } else if (c instanceof CSSStyleSheet) {
+        return c
+      }
+      return []
+    })
+  }
 
   each(options, (v, k) => {
     if (k !== 'css' && k !== 'global' && k.includes('-')) {

@@ -78,6 +78,20 @@ export interface IComponent<T = HTMLElement> {
     event?: Event
   ): void;
   /**
+   * 订阅组件事件
+   * @param evName 事件名称
+   * @param cb 处理器
+   */
+  on(evName: string, cb: (arg: Record<string, any>) => any): this;
+  /**
+   * 订阅一次组件事件，触发后自动解除
+   */
+  once(evName: string, cb: (arg: Record<string, any>) => any): this;
+  /**
+   * 解除组件事件订阅；省略 cb 时移除该事件的全部订阅
+   */
+  off(evName: string, cb?: (arg: Record<string, any>) => any): this;
+  /**
    * 创建下一帧执行的逻辑
    * @param cbk 
    */

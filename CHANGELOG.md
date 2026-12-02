@@ -3,8 +3,14 @@
 ## 0.30.x 
 基于signal模型的编译架构
 
+### 新增
+
+- 实例事件订阅 `on/once/off`：模板 `@xxx` 只投递给渲染 owner，容器监听插槽子组件、命令式创建、portal 等场景改用实例订阅；回调收到 `emit` 的载荷对象，与模板绑定互不影响。订阅表随发射方 `__freeze()` 清空，销毁后 `emit()` 直接返回。
+
 ### 修复
 
+- `writeModelProp` 同值早退：原生通道回写同值时不再重复 `emit`，消除同步自激循环。
+- `setDefaults` 仅在显式传入 `css` 时重置全局样式；纯 props 调用不再清空已注册的全局样式（`css: []` 仍可显式清空）。
 - 结构指令跨层陈旧闭包：`execEach` 执行后回写 `up.value = inst`（item 的 tmplGetter 取当轮回调）；REFRESH 分支与 `reconcileEach` 收敛后按 `__fx` 门控重跑子视图 effect——等值 cell 被信号去重不触发 effect，内联子模板（回调捕获外层行参）必须重跑换代；类级常量子模板只依赖 `cell.value`，不参与重跑，集合更新保持 O(changed)。`execCond` 的 `applyRefresh` 同门控。需配套同版本 `@compelem/compiler`（结构指令点改为无条件 exec）。
 - `walkSplitText` 占位符判据收紧为 `PLACEHOLDER+数字`（与编译器 TOKEN_RE 同口径）：字面 `⟬Ċ⟭`（无数字）不再误消费下一条 splitPlan 条目。
 - `when` 子模板解析失败的重复诊断删除（且原实现漏 DEV 门控、prod 也输出），统一归 `resolveSubTemplateMeta` 单点报告。

@@ -292,8 +292,10 @@ export class PageTest extends CompElem {
   | 宿主 | 行为 | 理由 |
   |---|---|---|
   | 父端接了 `update:xxx`（`model` 指令 / `@update:value`） | **只 emit，不写本地** | 父端是权威，可能对值做校验/clamp/格式化。抢先写本地会白渲染一次，用户还会看到中间值闪烁（子写 15 → 显示 15 → 父 clamp 到 10 → 回灌 → 又变 10）。值由父端回写后落回本地，`Object.is` 去重使其不会重复渲染 |
-  | 没人接 | **本地兜底** | 只 emit 会让值彻底蒸发：`CompElem#emit` 在无 `wrapperComponent` 时直接 return，事件丢弃且本地不落值 |
+  | 没人接 | **本地兜底** | 只 emit 会让值彻底蒸发：`update:xxx` 没有模板 owner 接收，本地也不落值 |
   | 没人接，但宿主声明了 `emit-native` | **本地兜底 + 发原生 `CustomEvent`** | 该宿主用 `addEventListener` 接，走的不是组件事件通道，但通知必须真的发出去 |
+
+  > 值未变化（`Object.is`）时直接跳过：原生 `update:xxx` 监听回写同值会再次进入 setter，形成同步自激循环。
 
   判据是「**有没有人注册监听**」而不是「有没有父组件」。宿主是 compelem 之外的代码时，
   组件内赋值应当让值留在自己身上 —— 否则纯 HTML 页面里 `<my-input>` 的用户输入会凭空消失。
@@ -765,6 +767,17 @@ withViewTransition(() => { this.page = 2 }, { name: 'slide-up' })
   其中click事件会当作原生事件进行监听
 
   > `@emits` 同时决定「组件能 emit 什么」与「父端能绑什么」：未声明的事件，父端写 `@xxx` 会被当作**原生事件**监听，从而永远收不到 `emit` 派发的数据。
+
+### 实例订阅（on / once / off）
+模板 `@xxx` 只投递给渲染该节点的 owner。监听方不是 owner 时（容器组件监听插槽里的子组件、命令式创建的组件、节点被 portal 移到 body 之后），用实例订阅：
+
+```ts
+panel.on('expand', arg => group.sync(arg.value))
+msg.once('close', () => dismiss(msg))
+tree.off('select', handler)
+```
+
+回调收到的是 `emit` 的载荷对象（不是 DOM Event）；`on()` 与模板绑定互不影响，可以同时使用。订阅表随**发射方**的 `__freeze()` 清空（销毁后 `emit()` 不再投递）；若**订阅方**先销毁而发射方仍存活，应在订阅方 `beforeDestroyed()` 里 `off()`。
 
 ### 跨框架事件监听
 如果组件要用于非 `CompElem` 框架时，需要为组件添加 `emit-native`属性，此时 `emit()` 会直接派发原生 `CustomEvent`（`bubbles:false, composed:false, cancelable:true`，载荷在 `detail`）

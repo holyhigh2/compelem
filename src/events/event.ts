@@ -447,17 +447,22 @@ function hasEmitNative(context: CompElem): boolean {
  * 对 `model: true` 的 prop 赋值处理
  * 没有父组件监听时，值落在本地；有父组件监听时，触发 `update:<key>` 事件
  *
+ * 值未变化时直接跳过。
+ *
  * @param propertyKey model prop 名，如 `value`
  * @param v 待写入的值
  * @param context 子组件实例
  */
 export function writeModelProp(propertyKey: string, v: any, context: CompElem): void {
   const evName = 'update:' + propertyKey
+  const sig = context.__s[propertyKey]
+  if (Object.is(sig.peek(), v)) return
+
   if (hasEmitListener(context.wrapperComponent, context, evName)) {
     context.emit(evName, { value: v })
     return
   }
-  context.__s[propertyKey].value = v
+  sig.value = v
   if (hasEmitNative(context)) context.emit(evName, { value: v })
 }
 
