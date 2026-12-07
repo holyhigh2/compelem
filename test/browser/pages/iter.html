@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"><link rel="icon" href="data:,"><title>iteration timing / vt hang</title>
+<style>
+  @keyframes ce-iter-fade { from { opacity: 1 } to { opacity: 0 } }
+  /* 100ms × 3 次迭代：兜底若只按一次迭代算，会在 ~100ms 就把节点摘掉 */
+  .ce-iter-leave-active { animation: ce-iter-fade 100ms linear 3; }
+  .probe-item { height: 20px; }
+</style>
+</head>
+<body>
+  <div id="stage"></div>
+  <script type="module" src="./iter.ts"></script>
+</body>
+</html>

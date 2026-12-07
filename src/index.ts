@@ -1,10 +1,18 @@
 import { each } from "myfx";
-import { DefinitionComponentMap } from "./constants";
+import { CORE_META_VERSION, DefinitionComponentMap } from "./constants";
 import { installCompElemDevtools } from "./devtools";
 import { createRef, css, h } from "./render/render";
 import { Template } from './render/Template';
 // DevTools 接入点：模块加载期即挂载（扩展据此判断核心库是否已加载）
-installCompElemDevtools();
+// 生产构建只留「握手」对象（版本号），完整元数据 + 页面打标 + 扩展提示只在 DEV——
+// 这样 devtools 模块整体可被 DCE 掉（配合 package.json 的 sideEffects:false）
+if (process.env.DEV) {
+  installCompElemDevtools();
+} else {
+  const g = globalThis as any;
+  const ns = g.__COMPELEM_ECOSYSTEM__ || (g.__COMPELEM_ECOSYSTEM__ = {});
+  if (!ns.core) ns.core = { version: CORE_META_VERSION };
+}
 
 //decorators
 export * from "./decorators/computed";
@@ -36,6 +44,8 @@ export * from "./directives/When";
 
 export { CssTemplate } from './render/CssTemplate';
 export { slotOriginOf } from './render/slot-provenance';
+export type { ContextKey, ContextRef } from './context';
+export { createContextKey } from './context';
 export type { SlotOrigin } from './render/slot-provenance';
 export { createResource, RESOURCE_TIMEOUT } from './resource';
 export type { Resource, ResourceOptions, ResourceStatus, ResourceTimeout, ResourceView } from './resource';

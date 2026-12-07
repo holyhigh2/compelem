@@ -11,12 +11,14 @@
  */
 import {
   createResource,
+  untrackIfInTrackLoader,
   type Resource,
   type ResourceOptions,
   type ResourceStatus,
   type ResourceView,
 } from '../resource'
 import { signal, untrack } from '../signal'
+import { showError } from '../utils'
 
 /**
  * `@resource` 第一个参数的类型：取数函数
@@ -98,19 +100,39 @@ export function bindResource(self: any, key: string): Resource<any> {
   }
   const source = def.source === true ? () => self['__rs_' + key]() : undefined
 
-  res = untrack(() =>
-    createResource(
-      (sig) => loader.call(self, sig),
-      source,
-      {
-        timeout: def.timeout,
-        immediate: def.immediate,
-        // 未给显式 source 时，loader 同步段上的读取即为资源依赖；
-        // 给了 source 则以 source 为准（见 ResourceOptions.track）。
-        track: def.track ?? source === undefined,
-      },
-    ),
-  )
+  // 防重入：`immediate: true` 时 createResource 会在**创建期间**同步跑一次 loader，
+  // 而 loader 很可能读自己的 view（`self.rows.data` 之类）。此时 map 里还没有这一项，
+  // 重入会再建一个资源、再跑一次 loader… 直接无限递归。
+  // 先放一个空壳占位：重入读到的是 idle + 空数据，创建完成后替换成真实资源。
+  const shell: Resource<any> = {
+    data: signal<any>(undefined),
+    error: signal<unknown>(undefined),
+    status: signal<ResourceStatus>('idle'),
+    load: () => Promise.resolve(),
+    dispose: () => { },
+  }
+  map.set(key, shell)
+
+  try {
+    res = untrack(() =>
+      createResource(
+        (sig) => loader.call(self, sig),
+        source,
+        {
+          timeout: def.timeout,
+          immediate: def.immediate,
+          // 未给显式 source 时，loader 同步段上的读取即为资源依赖；
+          // 给了 source 则以 source 为准（见 ResourceOptions.track）。
+          track: def.track ?? source === undefined,
+        },
+      ),
+    )
+  } catch (err) {
+    // source()/effect 同步抛错时不能让 shell 永久占位：删掉表项，
+    // 下次访问可重新创建并再次上报错误，而不是静默停在 idle 空壳
+    if (map.get(key) === shell) map.delete(key)
+    throw err
+  }
   map.set(key, res)
   return res
 }
@@ -131,11 +153,13 @@ export function viewResource(self: any, key: string): ResourceView<any> {
   // 这样 `this.rows`（只拿对象）不会触发请求，`this.rows.busy` 才会。
   const res = () => bindResource(self, key)
   const view: ResourceView<any> = {
-    get data() { return res().data.value },
-    get status() { return res().status.value },
-    get error() { return res().error.value },
+    // track loader 的同步段里读自身的 data/status/error 会成为自依赖（取数 → 写 data →
+    // 重取 → …），那一段的读取一律摘掉依赖；普通渲染/事件回调里照常响应
+    get data() { return untrackIfInTrackLoader(() => res().data.value) },
+    get status() { return untrackIfInTrackLoader(() => res().status.value) },
+    get error() { return untrackIfInTrackLoader(() => res().error.value) },
     get busy() {
-      const st = res().status.value
+      const st = untrackIfInTrackLoader(() => res().status.value)
       return st === 'loading' || st === 'refreshing'
     },
     load() { return res().load() },
@@ -153,5 +177,12 @@ export function releaseResources(comp: object): void {
   const map = ResourceMap.get(comp)
   if (map === undefined) return
   ResourceMap.delete(comp)
-  for (const res of map.values()) res.dispose()
+  for (const res of map.values()) {
+    // 一个资源收尾抛错不能让同组件其余资源（含在途请求）漏掉中止
+    try {
+      res.dispose()
+    } catch (err) {
+      showError('resource release', err)
+    }
+  }
 }

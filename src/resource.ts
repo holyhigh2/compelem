@@ -129,6 +129,19 @@ export interface ResourceOptions {
 }
 
 /**
+ * track 模式下 loader 正在同步执行 → 此期间读到的**自身**信号不得登记为依赖
+ * （否则「取数 → 写 data → 触发重取」自激）。视图侧用 `untrackIfInTrackLoader` 包住读取。
+ */
+let trackLoaderDepth = 0
+
+/**
+ * 在 track loader 的同步段里读取自身信号时摘掉依赖；其余时机原样读取（保持响应式）。
+ */
+export function untrackIfInTrackLoader<T>(read: () => T): T {
+  return trackLoaderDepth > 0 ? untrack(read) : read()
+}
+
+/**
  * 创建一个异步资源。
  *
  * @param loader 取数函数。接收 `AbortSignal`，必须把它传给底层请求（fetch 的 signal 选项），
@@ -163,8 +176,22 @@ export function createResource<T>(
   let hasValue = false
   /** 是否已武装：`immediate: false` 时为 false，首次 load 才置 true */
   let armed = opts.immediate !== false
+  /** dispose 后冻结：effect 已退订，再 load 不会有人唤醒等待者，必须直接结算 */
+  let disposed = false
   /** 最新一次取数的结算 promise，供 load 返回 */
-  let current: Promise<void> | null = null
+  /**
+   * `load()` 的等待者：**下一次取数**落定时统一唤醒。
+   *
+   * 不能用 `current` 直接返回：`load()` 里的 `nonce.value++` 在 `batch()` 内（事件
+   * 派发、`@watch` 回调都是）只入队不重跑 effect，此刻 `current` 还是上一次的 promise。
+   */
+  let waiters: Array<() => void> = []
+  function flushWaiters() {
+    if (waiters.length === 0) return
+    const ws = waiters
+    waiters = []
+    for (let i = 0; i < ws.length; i++) ws[i]()
+  }
 
   function start(): Promise<void> {
     const my = ++seq
@@ -182,6 +209,16 @@ export function createResource<T>(
       if (inflight === ctrl) inflight = null
     }
 
+    // 用户提供的 signal 监听器在 abort 时同步执行，抛错就会让 abort() 本身抛出：
+    // 这条路径上的调用方（超时结算 / onCleanup）都不允许被它打断
+    const safeAbort = () => {
+      try {
+        ctrl.abort()
+      } catch {
+        /* 监听器抛错：请求已标记取消，异常不影响资源状态机 */
+      }
+    }
+
     // 超时必须由这里自己结算：loader 若没把 signal 传给底层请求，abort() 不会让它 reject，
     // 只靠 abort 的超时会永远停在 loading
     const gate = new Promise<never>((_, reject) => {
@@ -191,7 +228,7 @@ export function createResource<T>(
         // 先 abort：让底层请求尽快释放连接。代价是 loader 的 AbortError 会在
         // 微任务队列里抢在本次 reject 之前赢得 race —— 所以下面 timedOut 分支
         // 不采用 race 给出的那个错误（它说的是「取消」，不是「超时」）。
-        ctrl.abort()
+        safeAbort()
         reject(RESOURCE_TIMEOUT)
       }, timeout)
     })
@@ -199,7 +236,7 @@ export function createResource<T>(
     // 换参或 owner 销毁时中止在途请求；迟到的响应由 seq 判定丢弃。
     onCleanup(() => {
       settle()
-      ctrl.abort()
+      safeAbort()
     })
 
     let p: Promise<T>
@@ -208,7 +245,20 @@ export function createResource<T>(
       // - opts.track（装饰器模式）：loader 即 source，同步段里读到的信号成为依赖，
       //   参数变化自动重取。source 同时给出时以 source 为准（显式胜过隐式）。
       // - 默认：untrack 掉 loader 内的读取，依赖只由 source 决定。
-      p = opts.track && source === undefined ? loader(ctrl.signal) : untrack(() => loader(ctrl.signal))
+      if (opts.track && source === undefined) {
+        // 读**自己**的 data/status 会成为自依赖（取数 → 写 data → 重取 → …）：
+        // 视图侧靠 `untrackIfInTrackLoader` 把这类读取摘出依赖
+        // 深度计数：嵌套创建 track 资源时内层 finally 不能把外层仍在执行的
+        // 同步段提前复位（否则外层后续读取重新被收集，视图侧也会误判）
+        trackLoaderDepth++
+        try {
+          p = loader(ctrl.signal)
+        } finally {
+          trackLoaderDepth--
+        }
+      } else {
+        p = untrack(() => loader(ctrl.signal))
+      }
     } catch (e) {
       // 同步抛出也要按失败处理，不能让它穿透 effect
       p = Promise.reject(e)
@@ -218,13 +268,17 @@ export function createResource<T>(
       (v) => {
         settle()
         // 已被新一次取数取代，静默丢弃
-        if (my !== seq || ctrl.signal.aborted) return
+        if (my !== seq || ctrl.signal.aborted) {
+          if (my === seq) flushWaiters()
+          return
+        }
         batch(() => {
           hasValue = true
           data.value = v
           error.value = undefined
           status.value = 'ok'
         })
+        flushWaiters()
       },
       (e) => {
         settle()
@@ -235,14 +289,20 @@ export function createResource<T>(
             error.value = RESOURCE_TIMEOUT
             status.value = 'error'
           })
+          flushWaiters()
           return
         }
-        // 主动取消（换参 / dispose）不是失败：状态由接替它的那次取数决定
-        if (ctrl.signal.aborted) return
+        // 主动取消（换参 / dispose）不是失败：状态由接替它的那次取数决定；
+        // 但没有接替者（dispose）时，等 load() 的人不能被永久挂着
+        if (ctrl.signal.aborted) {
+          flushWaiters()
+          return
+        }
         batch(() => {
           error.value = e
           status.value = 'error'
         })
+        flushWaiters()
       },
     )
   }
@@ -255,8 +315,8 @@ export function createResource<T>(
     // 未武装（immediate: false）时一个请求都不发：load() 会置 armed 再自增 nonce
     if (!armed) {
       status.value = 'idle'
-      // 没有在飞的请求，就别让 load() 返回上一次那个已结算的 promise
-      current = null
+      // load() 的等待者在这里就结束：这一轮不会有取数落定
+      flushWaiters()
       return
     }
 
@@ -265,12 +325,12 @@ export function createResource<T>(
       // 参数未就绪就不发请求：调用点不必在外面包 if
       if (key === undefined || key === null || key === false) {
         status.value = 'idle'
-        current = null
+        flushWaiters()
         return
       }
     }
 
-    current = start()
+    start()
   })
 
   return {
@@ -278,17 +338,38 @@ export function createResource<T>(
     error,
     status,
     load() {
+      // dispose 已退订 effect：此时再入队等待者永远不会被唤醒（JSDoc 约定为 no-op）
+      if (disposed) return Promise.resolve()
       // 未武装的资源由 load 转正：先置 armed 再自增，effect 会带着新状态重跑
       armed = true
-      // 写入即同步重跑 effect（signal 的 setter 会 flush），随后 current 已指向新一次取数
+      // 返回「下一次取数落定」的 promise。不能用 current：nonce 的写入在 batch()
+      // 内只入队不重跑 effect，此刻 current 还是上一次的 promise
+      const p = new Promise<void>((resolve) => waiters.push(resolve))
       nonce.value++
-      return current ?? Promise.resolve()
+      return p
     },
     dispose() {
-      // 退订 + 触发 cleanup（内含 abort）
-      node.dispose()
-      inflight?.abort()
-      inflight = null
+      if (disposed) return
+      disposed = true
+      // 退订 + 触发 cleanup（内含 abort）。cleanup 抛错也必须继续收尾，
+      // 否则等待者永久挂起、inflight 引用与状态都停在旧值。
+      try {
+        node.dispose()
+      } finally {
+        try {
+          inflight?.abort()
+        } catch {
+          /* 同 safeAbort：监听器抛错不阻断后续收尾 */
+        }
+        inflight = null
+        // 等 load() 的调用方不能被永久挂着
+        flushWaiters()
+        // 销毁后退回 idle：否则留着一个永远停在 loading/refreshing 的视图，
+        // 调用方读 status 会以为请求还在飞
+        status.value = 'idle'
+      }
     },
   }
 }
+
+

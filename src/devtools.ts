@@ -10,8 +10,9 @@
  *
  */
 
-import { CssScopeCacheMap, CssStyleSheetCacheMap, DefinitionCompEmitMap } from "./constants";
+import { CORE_META_VERSION, CssScopeCacheMap, CssScopeGetterMap, CssStyleSheetCacheMap, DefinitionCompEmitMap } from "./constants";
 import { CssTemplate } from "./render/CssTemplate";
+import { createSheet, sheetTextOf } from "./render/style-sheet";
 
 export interface CompElemCoreMeta {
   /** 契约版本，扩展据此判断可用能力 */
@@ -94,7 +95,7 @@ function emitKeys(ctor: Function): string[] {
 }
 
 const CORE_META: CompElemCoreMeta = {
-  version: 4,
+  version: CORE_META_VERSION,
   computedKeys,
   propKeys,
   stateKeys,
@@ -110,6 +111,18 @@ function cssScopeDecls(ctor: Function): CssScopeDecl[] {
   const out: CssScopeDecl[] = [];
   const seenGetters = new Set<string>();
   const sheetsByScope: Record<string, CSSStyleSheet[]> = { inner: [], host: [] };
+  // 先收集整条继承链上真正被 `@csscope` 标注的 getter 名：静态 getter 是用户代码，
+  // 无差别求值会触发副作用（甚至抛错），只认登记过的那几个
+  const declaredGetters = new Set<string>();
+  {
+    let k: any = ctor;
+    while (k && k !== Function.prototype) {
+      const set = CssScopeGetterMap.get(k);
+      if (set) set.forEach(n => declaredGetters.add(n));
+      k = superOf(k);
+    }
+  }
+  if (declaredGetters.size === 0) return out;
   let c: any = ctor;
   while (c && c !== Function.prototype) {
     try {
@@ -125,7 +138,8 @@ function cssScopeDecls(ctor: Function): CssScopeDecl[] {
   }
   const docSheets: CSSStyleSheet[] = [];
   try {
-    docSheets.push(...(globalThis.document?.adoptedStyleSheets || []));
+    // GLOBAL 域的表就在 document.adoptedStyleSheets 上，不需要另立登记表
+    for (const s of globalThis.document?.adoptedStyleSheets ?? []) if (docSheets.indexOf(s) < 0) docSheets.push(s);
   } catch (e) { /* noop */ }
   c = ctor;
   while (c && c !== Function.prototype) {
@@ -135,6 +149,7 @@ function cssScopeDecls(ctor: Function): CssScopeDecl[] {
     } catch (e) { /* noop */ }
     for (const name of names) {
       if (['length', 'name', 'prototype', 'observedAttributes'].includes(name)) continue;
+      if (!declaredGetters.has(name)) continue; // 没被 @csscope 标注的静态 getter 不求值
       if (seenGetters.has(name)) continue; // 子类 override 优先，链上只收首次
       let desc: PropertyDescriptor | undefined;
       try { desc = Object.getOwnPropertyDescriptor(c, name); } catch (e) { /* noop */ }
@@ -148,12 +163,12 @@ function cssScopeDecls(ctor: Function): CssScopeDecl[] {
           const text = String(it.getCssText());
           let sheet: CSSStyleSheet | null = CssStyleSheetCacheMap.get(it.strings) ?? null;
           if (!sheet) {
-            const probe = new CSSStyleSheet();
-            try { probe.replaceSync(text); } catch (e) { /* 非法 css，跳过比对 */ }
-            const probeText = sheetText(probe);
+            // 动态模板（含插值）：每次求值都是新表，只能按文本回找实际生效的那张
+            const probe = createSheet(text);
+            const probeText = sheetTextOf(probe);
             if (probeText) {
               sheet = [...sheetsByScope.inner, ...sheetsByScope.host, ...docSheets]
-                .find(s => sheetText(s) === probeText) ?? null;
+                .find(s => sheetTextOf(s) === probeText) ?? null;
             }
           }
           const scopes: string[] = [];
@@ -163,9 +178,9 @@ function cssScopeDecls(ctor: Function): CssScopeDecl[] {
             if (docSheets.includes(sheet)) scopes.push('global');
           }
           out.push({ getter: name, text, scopes, sheet });
-        } else if (typeof CSSStyleSheet !== 'undefined' && it instanceof CSSStyleSheet) {
+        } else if (it instanceof CSSStyleSheet) {
           seenGetters.add(name);
-          const text = sheetText(it);
+          const text = sheetTextOf(it);
           const scopes: string[] = [];
           if (sheetsByScope.inner.includes(it)) scopes.push('inner');
           if (sheetsByScope.host.includes(it)) scopes.push('host');
@@ -177,14 +192,6 @@ function cssScopeDecls(ctor: Function): CssScopeDecl[] {
     c = superOf(c);
   }
   return out;
-}
-
-function sheetText(sheet: CSSStyleSheet): string {
-  try {
-    return Array.from(sheet.cssRules).map((r: any) => r.cssText).join('\n');
-  } catch (e) {
-    return '';
-  }
 }
 
 // ---------------- 页面标记与「未安装扩展」提示 ----------------
@@ -275,10 +282,12 @@ export function notifyDevtoolsMissing(): void {
 export function installCompElemDevtools(): CompElemCoreMeta | undefined {
   try {
     if (!process.env.DEV) {
+      // 生产分支**只写版本号**：整份 CORE_META 会把这些读取函数钉进依赖图，
+      // 打包器再也摇不掉本模块（与 `sideEffects:false` 的目标直接冲突）
       const g = globalThis as any
       if (!g) return undefined
       const ns = g.__COMPELEM_ECOSYSTEM__ || (g.__COMPELEM_ECOSYSTEM__ = {})
-      if (!ns.core) ns.core = CORE_META
+      if (!ns.core) ns.core = { version: CORE_META_VERSION } as CompElemCoreMeta
       return ns.core
     }
     const g = globalThis as any

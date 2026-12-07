@@ -36,7 +36,7 @@ const STYLE_ID = 'compelem-view-transition'
 const VT_GEN: WeakMap<Document, number> = new WeakMap()
 
 /** 预设样式：只在文档层生效（`::view-transition-*` 无法进入 shadow root） */
-export const VIEW_TRANSITION_CSS = `
+export const VIEW_TRANSITION_CSS = /*#__PURE__*/ `
 @keyframes ce-vt-fade-in{from{opacity:0}}
 @keyframes ce-vt-fade-out{to{opacity:0}}
 @keyframes ce-vt-slide-up-in{from{opacity:0;transform:translateY(12px)}}
@@ -144,8 +144,10 @@ export function withViewTransition(
   let vt: ViewTransitionLike
   try {
     vt = start.call(doc, run)
-  } catch {
-    // 上一次过渡未结束等异常路径：清理标记并按普通更新执行
+  } catch (err) {
+    // 上一次过渡未结束等异常路径：清理标记并按普通更新执行。
+    // 降级是正确行为，但静默会让人以为「过渡选项没生效」，DEV 下留一条线索
+    if (process.env.DEV) console.warn('[compelem] startViewTransition threw, falling back to a synchronous update', err)
     cleanup()
     run()
     return Promise.resolve()
@@ -234,8 +236,9 @@ export function createViewTransition(options: ViewTransitionOptions = {}): ViewT
   let vt: ViewTransitionLike
   try {
     vt = start.call(doc, waitCommit)
-  } catch {
-    // 上一次过渡未结束等异常路径：按无动画处理，时序照旧
+  } catch (err) {
+    // 上一次过渡未结束等异常路径：按无动画处理，时序照旧（DEV 下留一条线索）
+    if (process.env.DEV) console.warn('[compelem] startViewTransition threw, no-op handle returned', err)
     cleanup()
     return NOOP_HANDLE
   }

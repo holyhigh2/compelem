@@ -126,18 +126,32 @@ function resolveUp(comp: CompElem<any>, node: Node, inst: DirectiveInstance): Up
   return entry.find((u: any) => u.value?.[2] === di) ?? entry[entry.length - 1]
 }
 
-/** 造 executor 的新旧实参：只有第 0 位（条件 / 集合 / 匹配值）会变 */
-function buildArgs(args: any[], nv: any, ov: any): [any[], any[]] {
+/**
+ * 造 executor 的新旧实参：只有第 0 位（条件 / 集合 / 匹配值）会变。
+ *
+ * 首次更新时用首屏 INIT 记录的 `__iv` 播种旧值，之后按点自存 `__ov`。
+ * 否则「初值 undefined → 第一个真值」会被当成等值更新（REFRESH），
+ * 条件/开关类指令的子视图永远不插进来。
+ */
+function buildArgs(args: any[], nv: any, ov: any, up?: UpdatePoint): [any[], any[]] {
   const newArgs = args.slice()
   newArgs[0] = nv
-  const oldArgs = [ov === undefined ? args[0] : ov]
-  return [newArgs, oldArgs]
+  const u: any = up
+  let old0: any
+  if (u !== undefined && u.__ovk) old0 = u.__ov
+  else if (u !== undefined && u.__ivk) old0 = u.__iv
+  else old0 = ov === undefined ? args[0] : ov
+  if (u !== undefined) {
+    u.__ov = nv
+    u.__ovk = true
+  }
+  return [newArgs, [old0]]
 }
 
 /** 定位 + 造参 + 调 executor，返回 tag 载荷（executor 返回空则返回 null） */
 function runExecutor(comp: CompElem<any>, node: Node, up: UpdatePoint, nv: any, ov: any, inst: DirectiveInstance, meta: any): any[] | null {
   const executor: DirectiveExecutor = inst[0]
-  const [newArgs, oldArgs] = buildArgs(inst[1], nv, ov)
+  const [newArgs, oldArgs] = buildArgs(inst[1], nv, ov, up)
   const rs = executor(node, newArgs, oldArgs, { renderComponent: comp, up, ...meta }) as any[] | undefined
   if (!rs || rs.length === 0) return null
   return rs
@@ -213,7 +227,7 @@ export function execDir(comp: CompElem<any>, node: Node, nv: any, ov: any, inst:
   if (!up) return
 
   const [executor, args, diFn] = inst
-  const [newArgs, oldArgs] = buildArgs(args, nv, ov)
+  const [newArgs, oldArgs] = buildArgs(args, nv, ov, up)
   const scopes = DirectiveScopeMap.get(diFn)
   const slotComponent = up.getSlotComponent(comp)
   const rs = executor(node, newArgs, oldArgs, {
@@ -375,13 +389,14 @@ function reconcileEach(pointNode: Node, up: UpdatePoint, rs: any[], renderCompon
 
   //compare
   let adds: AddPostion[] = [];
-  let moveAfterAddGroups: MovePosition[][] = []
-  //move
+  //move（声明在外层：应用点与 add 合并成同一条按新下标升序的队列，见下方 placeOps）
+  let moveQueue: { moveGroup: MovePosition[], /** 组内第一项的新下标 */ moveIndex: number }[] = []
   let moved = false
   if (!isEmpty(newSeq)) {
     let lastMoveIndex = -1
+    let lastNewIndex = -1
     let lastGroup: MovePosition[] = []
-    let moveQueue: { moveGroup: MovePosition[], moveIndex: number }[] = []
+    let groupStart = 0
     let edgeOffset = 0
     let i = 0
     for (; i < newSeq.length; i++) {
@@ -397,56 +412,47 @@ function reconcileEach(pointNode: Node, up: UpdatePoint, rs: any[], renderCompon
       }
       // 旧序列里扣掉它前面被删除的项，才与新序列的存活位次可比
       if (oldI > -1 && oldI - delBefore[oldI] !== (i - edgeOffset)) {
-        if (lastMoveIndex < 0 || Math.abs(lastMoveIndex - oldI) === 1) {
+        // 同组必须**旧下标相邻且新下标也相邻**：链式 `lastEl.newKey` 只有在组内
+        // 项于新序列中连续时才成立。只按旧下标相邻分组会把「新旧之间隔着一个
+        // 不移动项」的项链到一起（`a,b,c,d → c,b,d,a` 实测得到 `c,d,a,b`）。
+        const sameGroup =
+          lastGroup.length > 0 &&
+          lastMoveIndex >= 0 &&
+          Math.abs(lastMoveIndex - oldI) === 1 &&
+          lastNewIndex === i - 1
+        if (sameGroup) {
           let lastEl = lastGroup[lastGroup.length - 1]
-          let refKey = i === 0 ? MovePositionType.AFTER_BEGIN : (lastEl ? lastEl.newKey : newSeq[i - 1])
-          let refNew = false
-          if (i !== 0 && isEmpty(oldNodeKeyMap[refKey])) {
-            refNew = true
-          }
-          lastGroup.push({ newKey, refKey, refNew })
-        } else {
-          moveQueue.push({ moveGroup: lastGroup, moveIndex: i + lastGroup.length })
-
-          let refKey = newSeq[i - 1]
+          let refKey = lastEl.newKey
           let refNew = false
           if (isEmpty(oldNodeKeyMap[refKey])) {
             refNew = true
           }
+          lastGroup.push({ newKey, refKey, refNew })
+        } else {
+          if (lastGroup.length > 0) {
+            moveQueue.push({ moveGroup: lastGroup, moveIndex: groupStart })
+          }
+
+          let refKey = i === 0 ? MovePositionType.AFTER_BEGIN : newSeq[i - 1]
+          let refNew = false
+          if (i !== 0 && isEmpty(oldNodeKeyMap[refKey])) {
+            refNew = true
+          }
+          groupStart = i
           lastGroup = []
           lastGroup.push({ newKey, refKey, refNew })
         }
         lastMoveIndex = oldI
+        lastNewIndex = i
       }
     }
 
     if (lastGroup.length > 0) {
-      moveQueue.push({ moveGroup: lastGroup, moveIndex: i + lastGroup.length })
+      moveQueue.push({ moveGroup: lastGroup, moveIndex: groupStart })
     }
 
     if (moveQueue.length > 0) {
       moved = true
-      let vals = moveQueue.sort((a, b) => a.moveGroup.length - b.moveGroup.length)
-      if (vals.length < 2) {
-        let { moveGroup } = vals[0]
-        if (moveGroup.length > 1) {
-          let lastTId = moveGroup[moveGroup.length - 1].refKey
-          if (moveGroup[moveGroup.length - 2].newKey === lastTId) {
-            moveGroup = moveGroup.slice(0, -1)
-          }
-        }
-        moveGroupNodes(moveGroup, oldNodeKeyMap, headAnchorKey)
-      } else {
-        //注意：不可按「相邻moveIndex」丢弃组——单项反转（如[1,2,3]→[3,2,1]产生两个moveIndex相邻的
-        //单元素组）会被误删导致后半组节点永不移动（实测 sort/下标互换渲染错乱）
-        vals.forEach(({ moveGroup }) => {
-          if (moveGroup[0].refNew) {
-            moveAfterAddGroups.push(moveGroup)
-            return
-          }
-          moveGroupNodes(moveGroup, oldNodeKeyMap, headAnchorKey)
-        })
-      }
     }//endif
   }
 
@@ -485,43 +491,57 @@ function reconcileEach(pointNode: Node, up: UpdatePoint, rs: any[], renderCompon
         each(parentViewsIdMap, (v, pid) => { n[pid] = v })
       })
     })
-    bindEvents(renderComponent)
     addGroup = groupAddNodes(adds)
-
-    addGroup.forEach((v, _i) => {
-      let treeNode = v.fragment
-      let nodes = oldNodeKeyMap[v.refKey ?? headAnchorKey]
-      let refFirstNode = nodes?.[0] as Element
-      let refLastNode = nodes?.[nodes.length - 1] as Element
-
-      if (v.group) {
-        let fragment = document.createDocumentFragment()
-        fragment.append(...v.group)
-        treeNode = fragment as any
-      }
-
-      if (refFirstNode === pointNode) {
-        refFirstNode.before(treeNode)
-      } else if (!v.refKey) {
-        //无参照（首项新增）：插到列表头部，参照缺失时落到锚点前
-        if (refFirstNode) refFirstNode.before(treeNode)
-        else pointNode.parentNode?.insertBefore(treeNode, pointNode)
-      } else if (refLastNode) {
-        refLastNode.after(treeNode)
-      } else {
-        if (process.env.DEV) {
-          showError(`forEach - reference anchor "${v.refKey}" is missing for new key "${v.newKey}"; inserted at the list anchor`)
-        }
-        pointNode.parentNode?.insertBefore(treeNode, pointNode)
-      }
-    })
-
   }
 
-  //afterAdd move
-  each(moveAfterAddGroups, moveGroup => {
-    moveGroupNodes(moveGroup, oldNodeKeyMap, headAnchorKey)
+  // 插入与移动按**新下标升序**统一执行：
+  // 每个操作执行时，它的参照项（新下标更小的那一项）都已经在最终位置上。
+  // 分两段会出两类错序：① 参照项是本轮新增项的移动，`refNode.after` 在 add 前会静默 no-op，
+  // 「新项顶到最前 + 旧项后移」整组漏移；② 锚在「之后会移动的旧项」上的新增，
+  // 插在旧位置不跟着走（实测 ['a','b','c'] → ['c','x','b','a','y'] 得到 ['c','y','b','a','x']）。
+  const placeOps: { index: number; run: () => void }[] = []
+  addGroup?.forEach((v: Record<string, any>) => {
+    placeOps.push({
+      index: v.newIndex,
+      run: () => {
+        let treeNode = v.fragment
+        let nodes = oldNodeKeyMap[v.refKey ?? headAnchorKey]
+        let refFirstNode = nodes?.[0] as Element
+        let refLastNode = nodes?.[nodes.length - 1] as Element
+
+        if (v.group) {
+          let fragment = document.createDocumentFragment()
+          fragment.append(...v.group)
+          treeNode = fragment as any
+        }
+
+        if (refFirstNode === pointNode) {
+          refFirstNode.before(treeNode)
+        } else if (!v.refKey) {
+          //无参照（首项新增）：插到列表头部，参照缺失时落到锚点前
+          if (refFirstNode) refFirstNode.before(treeNode)
+          else pointNode.parentNode?.insertBefore(treeNode, pointNode)
+        } else if (refLastNode) {
+          refLastNode.after(treeNode)
+        } else {
+          if (process.env.DEV) {
+            showError(`forEach - reference anchor "${v.refKey}" is missing for new key "${v.newKey}"; inserted at the list anchor`)
+          }
+          pointNode.parentNode?.insertBefore(treeNode, pointNode)
+        }
+      }
+    })
   })
+  each(moveQueue, ({ moveGroup, moveIndex }) => {
+    placeOps.push({
+      index: moveIndex,
+      run: () => moveGroupNodes(moveGroup, oldNodeKeyMap, headAnchorKey)
+    })
+  })
+  placeOps.sort((a, b) => a.index - b.index).forEach((op) => op.run())
+  // 新增项已按最终位置落盘：此时再 flush 事件，节点在渲染树内才能走委托
+  // （插入前 flush 会退化成逐元素监听，keyed 删除后监听随 AbortSignal 滞留到组件销毁）
+  if (adds.length > 0) bindEvents(renderComponent)
 
   //del
   const delCells = up.subCells
@@ -589,3 +609,4 @@ export function directive<T extends Array<any>>(
     return [executor as any, args, fn]
   };
 }
+

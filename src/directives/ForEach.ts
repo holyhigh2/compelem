@@ -21,7 +21,7 @@ const EachTmplMap = new WeakMap()
  * 1. 支持多根输出
  * 2. 
  */
-export const forEach = directive(function ForEach(value: any[] | Record<string, any>, keyFn: KeyFn, tmpl: TplFn, options?: StructureTransitionOptions) {
+export const forEach = /*#__PURE__*/ directive(function ForEach(value: any[] | Record<string, any>, keyFn: KeyFn, tmpl: TplFn, options?: StructureTransitionOptions) {
   return (pointNode: Node, newArgs: any[], oldArgs: any[] | undefined, { renderComponent }: { renderComponent: CompElem, varChain: string[], up?: UpdatePoint }) => {
     let newAryOrObj = newArgs[0]
     if (isEmpty(newAryOrObj) && isUndefined(oldArgs)) return [DirectiveUpdateTag.INIT]
@@ -37,9 +37,10 @@ export const forEach = directive(function ForEach(value: any[] | Record<string, 
     const newKeys: string[] = [];
     const newVals: any[] = [];
     const checkSet = new Set<string>();
-    let i = 0
     each(newAryOrObj, (v, k) => {
-      let key = keyFn.call(renderComponent, v, k, i++)
+      // 下标用「已接受项数」而不是循环计数：跳过 nil/重复 key 时，后者会让
+      // cell 键与首屏渲染用的下标（insertSubView 里同样是已接受项序）错位
+      let key = keyFn.call(renderComponent, v, k, newKeys.length)
       if (isNil(key)) {
         // nil key 无法参与 keyed diff：跳过该项（数据依赖，只能运行期诊断）
         if (process.env.DEV) {

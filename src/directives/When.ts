@@ -1,4 +1,4 @@
-﻿import { each, findIndex, isArray, isFunction } from "myfx";
+import { each, findIndex, isArray, isFunction } from "myfx";
 import { CompElem } from "../CompElem";
 import { directive } from "../directive/index";
 import { resolveSubTemplateMeta } from "../render/render";
@@ -7,8 +7,6 @@ import type { UpdatePoint } from "../render/UpdatePoint";
 import { DirectiveUpdateTag, EnterPointType, StructureTransitionOptions, TplFn } from "../types";
 const LastConditionMap = new WeakMap()
 const BranchTmplMMap = new WeakMap<Node, TemplateMeta[]>()
-//cases 解析缓存
-const CasesCacheMap = new WeakMap<Node, { cases: any, conditionList: any[], tmplList: TplFn[], defaultFn: TplFn | undefined }>()
 /**
  * @example
  *  switch 模式
@@ -29,32 +27,26 @@ const CasesCacheMap = new WeakMap<Node, { cases: any, conditionList: any[], tmpl
  * @param tmpl 模板
  * @param options 过渡选项；`enter`/`leave` 非空时命中分支切换走过渡
  */
-export const when = directive(function When(value: string | number, cases: Array<[(v: any) => boolean, TplFn]> | Record<string | number, TplFn>, options?: StructureTransitionOptions) {
+export const when = /*#__PURE__*/ directive(function When(value: string | number, cases: Array<[(v: any) => boolean, TplFn]> | Record<string | number, TplFn>, options?: StructureTransitionOptions) {
   const executor = (pointNode: Node, [value, cases]: [string | number, Array<[(v: any) => boolean, TplFn]> | Record<string | number, TplFn>], oldArgs: any[] | undefined, { renderComponent, up }: { renderComponent: CompElem, up?: UpdatePoint }): [DirectiveUpdateTag, ...any[]] | void => {
-    let cc = CasesCacheMap.get(pointNode)
-    if (!cc || cc.cases !== cases) {
-      let defaultFn: TplFn | undefined = undefined
-      let conditionList: any[] = []
-      let tmplList: TplFn[] = []
-      each(cases, (v: Array<TplFn> | TplFn, k) => {
-        if (k === 'default') {
-          defaultFn = v as TplFn
-          return
-        }
-        if (isFunction(v)) {
-          conditionList.push(k);
-          tmplList.push(v);
-        } else {
-          let condiFn = v[0]
-          let tmplFn = v[1]
-          conditionList.push(condiFn);
-          tmplList.push(tmplFn);
-        }
-      })
-      cc = { cases, conditionList, tmplList, defaultFn }
-      CasesCacheMap.set(pointNode, cc)
-    }
-    const { conditionList, tmplList, defaultFn } = cc
+    let defaultFn: TplFn | undefined = undefined
+    let conditionList: any[] = []
+    let tmplList: TplFn[] = []
+    each(cases, (v: Array<TplFn> | TplFn, k) => {
+      if (k === 'default') {
+        defaultFn = v as TplFn
+        return
+      }
+      if (isFunction(v)) {
+        conditionList.push(k);
+        tmplList.push(v);
+      } else {
+        let condiFn = v[0]
+        let tmplFn = v[1]
+        conditionList.push(condiFn);
+        tmplList.push(tmplFn);
+      }
+    })
     let i = findIndex(conditionList, c => {
       if (isFunction(c)) {
         return c(value)

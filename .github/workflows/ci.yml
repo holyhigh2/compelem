@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  static:
+    name: typecheck / build / unit / publish checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      # publint 的 .esm.js 扩展名警告不阻断（产物改名属破坏性变更）；attw 仅豁免 unexpected-module-syntax
+      - run: npm run check:pkg
+
+  browser:
+    name: browser specs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: compelem
+      - uses: actions/checkout@v4
+        with:
+          repository: holyhigh2/compelem-compiler
+          path: compelem-compiler
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # 浏览器测试的 Vite 配置按相对路径引用兄弟仓 dist，需先构建编译器
+      - run: npm install
+        working-directory: compelem-compiler
+      - run: npm run build
+        working-directory: compelem-compiler
+      - run: npm install
+        working-directory: compelem
+      - run: npm run test:web
+        working-directory: compelem

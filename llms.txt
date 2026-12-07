@@ -7,7 +7,7 @@
 - TypeScript 开启 `experimentalDecorators: true`
 - **必须挂载编译插件 `@compelem/compiler`**（`compelemCompiler()` Vite 插件）。运行时导出的装饰器全是 no-op 存根，视图唯一来源是编译器注入的 `static __ce_static__.buildTemplate`；未挂插件时组件实例化会直接抛 `Component is not compiled @compelem/compiler plugin is required`
 - Vite 8 需显式 `oxc: { decorator: { legacy: true } }`，并 `esbuild: { keepNames: true }`（`@tag` 依赖 `target.name`）
-- `myfx`（`^2.0.0-beta.4`）是 **peerDependency**，构建时作 external，宿主需自装（`@compelem/compiler` 同样 peer 依赖同一区间）
+- `myfx`（`^2.0.0`）是 **peerDependency**，构建时作 external，宿主需自装（`@compelem/compiler` 同样 peer 依赖同一区间）
 
 ## 组件注册
 
@@ -114,6 +114,8 @@ h`<div @click="${handler}" .value="${prop}" ?disabled="${bool}" *view-box:camel=
 - **子类不要声明 `get slots()`**（会顶掉框架原型安装，恒读空桩）
 - **数组/对象 prop 不能走 attribute**，用 `.data="${...}"` 或 `updateProps`
 - **`@query` 在 `mounted()` 之前读到 `undefined`**
+- **单实例契约**：调度器与模块级注册表按模块实例存在，宿主出现两份 compelem 会形成两个调度岛（batch/事件委托/组件注册互不相通）。第二份加载时控制台告警一次（`multiple runtime instances detected`），用打包器去重：Vite `resolve.dedupe`、webpack `resolve.alias` 或 pnpm `overrides`
+- **子路径导出**：`compelem/signal`、`compelem/resource`（两者与 core 真解耦；过渡与事件能力从根入口引入）
 
 ## 事件修饰符
 

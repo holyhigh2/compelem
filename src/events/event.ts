@@ -1,7 +1,8 @@
-import { debounce, each, get, isFunction, noop, once, throttle } from "myfx";
+﻿import { debounce, each, get, isFunction, noop, once, startsWith, throttle } from "myfx";
 import { CompElem } from "../CompElem";
 import { DefinitionCompEmitMap, DefinitionCompEventMap, DefinitionComponentMap } from "../constants";
-import { _getSuper, fieldGet, tagNameLower } from "../utils";
+import { batch } from "../signal";
+import { _getSuper, fieldGet, showError, showTagError, showWarn, tagNameLower } from "../utils";
 import { addExtEvent, isExtEvent } from "./extends";
 
 const MODI_EV_DEBOUNCE = /^debounce(?::.+)?$/;
@@ -96,7 +97,9 @@ function parseEventName(fullName: string) {
     if (EvNameCache.size > 512) EvNameCache.clear()
     let parts = fullName.split('.');
     const evName = parts.shift()!
-    r = { evName, parts, flags: Object.freeze(parseModifiers(parts)) as ModiFlags };
+    // 扩展事件（outside/mutate/resize）的 parts 是它自己的修饰符（mousedown/tree/attr…），
+    // 不是键盘按键名：不能进 checkKeys，也不能触发「键名过滤只对键盘事件生效」的误报
+    r = { evName, parts, flags: Object.freeze(parseModifiers(parts, evName, isExtEvent(evName))) as ModiFlags };
     EvNameCache.set(fullName, r)
   }
   return r;
@@ -123,26 +126,32 @@ interface ModiFlags {
   checkKeys: string[] | null
 }
 
-function parseModifiers(parts: string[]): ModiFlags {
+function parseModifiers(parts: string[], evName = '', extEvent = false): ModiFlags {
   let debounceMs = 0
   let throttleMs = 0
   let checkKeys: string[] | null = null
   for (let i = 0; i < parts.length; i++) {
     if (!debounceMs && MODI_EV_DEBOUNCE.test(parts[i])) {
-      debounceMs = parseInt(parts[i].split(MODI_PARAM_DIVIDER)[1]) || 100
+      debounceMs = paramMs(parts[i], 'debounce')
     }
     if (!throttleMs && MODI_EV_THROTTLE.test(parts[i])) {
-      throttleMs = parseInt(parts[i].split(MODI_PARAM_DIVIDER)[1]) || 100
+      throttleMs = paramMs(parts[i], 'throttle')
     }
     let p = parts[i]
     // 组合修饰符（ctrl/alt/shift/meta）在别处按 e.ctrlKey 等判定，不进 checkKeys
     if (MODI_EV_NON_KEY_TOKENS.has(p)) continue;
     // 带参数的流程修饰符同理（debounce:100 / throttle:100）
     if (MODI_EV_DEBOUNCE.test(p) || MODI_EV_THROTTLE.test(p)) continue;
-    // 其余 token 一律视为按键名（esc 先映射成 KeyboardEvent.key 的 'escape'）
-    ; (checkKeys ?? (checkKeys = [])).push(MODI_EV_KEYBOARD_KEY_MAP[p] || p)
+    // 扩展事件的 token（mousedown/tree/attr/child/char）不是键名
+    if (extEvent) continue;
+    // 其余 token 一律视为按键名：`e.key` 的大小写随 shift 变化（Enter / ENTER / enter），
+    // 统一按小写比较（esc 先映射成 KeyboardEvent.key 的 'escape'）
+    const key = (MODI_EV_KEYBOARD_KEY_MAP[p] || p).toLowerCase()
+    const list = checkKeys ?? (checkKeys = [])
+    if (!list.includes(key)) list.push(key)
   }
   if (checkKeys && checkKeys.length === 0) checkKeys = null
+  if (process.env.DEV && !extEvent) devCheckModifiers(parts, evName, checkKeys)
   return {
     prevent: parts.includes(MODI_EV_PREVENT),
     stop: parts.includes(MODI_EV_STOP),
@@ -163,12 +172,61 @@ function parseModifiers(parts: string[]): ModiFlags {
   }
 }
 
+/** 流程修饰符的毫秒参数：缺省 100；显式 `0` 表示关闭；非法值告警后回落 100 */
+function paramMs(token: string, name: string): number {
+  const raw = token.split(MODI_PARAM_DIVIDER)[1]
+  if (raw === undefined || raw === '') return 100
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) {
+    if (process.env.DEV) showWarn(`event modifier "${name}" expects a non-negative number of ms, got "${raw}" (fallback 100)`)
+    return 100
+  }
+  return n
+}
+
+/**
+ * 修饰符写错的静默面收敛（仅 DEV，提示级）：
+ * - 鼠标键 left/right/middle 是 AND：同时写两个恒不触发；
+ * - 键名过滤只在 KeyboardEvent 分支生效，写在 click/mouseover 上等于没写；
+ * - 拼错的 token 会被当成键名，静默无效。
+ */
+function devCheckModifiers(parts: string[], evName: string, checkKeys: string[] | null) {
+  const mouseCount = countTokens(parts, [MODI_EV_MOUSE_LEFT, MODI_EV_MOUSE_RIGHT, MODI_EV_MOUSE_MIDDLE])
+  if (mouseCount > 1) {
+    showWarn(`event "${evName}": ${MODI_EV_MOUSE_LEFT}/${MODI_EV_MOUSE_RIGHT}/${MODI_EV_MOUSE_MIDDLE} are ANDed and can never match together`)
+  }
+  if (checkKeys !== null && evName !== '' && !startsWith(evName, 'key')) {
+    showWarn(`event "${evName}": key filter [${checkKeys.join(', ')}] only applies to keyboard events (keydown/keyup/keypress)`)
+  }
+}
+
+function countTokens(parts: string[], tokens: string[]): number {
+  let n = 0
+  for (const t of tokens) if (parts.includes(t)) n++
+  return n
+}
+
+/**
+ * 键鼠过滤修饰符是否存在。
+ *
+ * 过滤发生在 wrapListener 内部（`return` 掉不匹配的事件），所以 `.once` 不能交给
+ * 原生 `addEventListener` 或委托派发层去摘——那会在**第一个**事件（哪怕被过滤掉）
+ * 就把监听消耗掉。带过滤时 once 必须收到过滤之后的最内层。
+ */
+function hasInputFilter(f: ModiFlags): boolean {
+  return !!(f.checkKeys || f.left || f.right || f.middle || f.ctrl || f.alt || f.shift || f.meta)
+}
+
 /**
  * 流程控制包装：debounce / throttle / once
- * once 只在**组件事件**路径（addEmitEvent）由此实现
+ * once 只在**组件事件**路径（addEmitEvent）与「带键鼠过滤的视图事件」由此实现
+ *
+ * 最内层包一次 `batch`：handler 里连续写多个 state 时只 flush 一轮。
+ * 与 Vue/Lit 的「一次事件一次更新」对齐；flush 仍是同步的，handler 返回时 DOM 已落定。
  */
 function wrapControlFn(cbk: EvHadler, f: ModiFlags, applyOnce = false) {
-  let c = cbk ?? VFN;
+  const user: EvHadler = cbk ?? VFN;
+  let c: EvHadler = (arg: any) => batch(() => user(arg));
   if (f.debounceMs) c = debounce(c, f.debounceMs)
   if (f.throttleMs) c = throttle(c, f.throttleMs)
   if (applyOnce && f.once) c = once(c)
@@ -180,7 +238,8 @@ function wrapControlFn(cbk: EvHadler, f: ModiFlags, applyOnce = false) {
  * @param delegated 委托模式下 self 由外层分发器（handleEvent）判定，此处跳过
  */
 function wrapListener(c: EvHadler, f: ModiFlags, delegated = false): { handler: EvHadler; options: { capture: boolean; once: boolean; passive: boolean } } {
-  let options = { capture: f.capture, once: f.once, passive: f.passive }
+  // 带键鼠过滤时 once 由最内层 once() 承担（见 hasInputFilter），不能交给原生
+  let options = { capture: f.capture, once: f.once && !hasInputFilter(f), passive: f.passive }
   if (!f.prevent && !f.stop && !f.self && !f.left && !f.right && !f.middle && !f.ctrl && !f.alt && !f.shift && !f.meta && !f.checkKeys) {
     return { handler: c, options }
   }
@@ -207,7 +266,8 @@ function wrapListener(c: EvHadler, f: ModiFlags, delegated = false): { handler: 
 }
 
 function applyEventModifiers(cbk: EvHadler, f: ModiFlags, delegated = false) {
-  let c = wrapControlFn(cbk, f)
+  // 带键鼠过滤时把 once 收进最内层（过滤之后），否则第一个被过滤掉的事件就会把它消耗掉
+  let c = wrapControlFn(cbk, f, hasInputFilter(f))
   return wrapListener(c, f, delegated)
 }
 
@@ -221,7 +281,7 @@ export function addEmitEvent(node: Element, component: CompElem<any>, evName: st
 }
 
 //捕获事件（CAPTURE）
-//wheel 同 focus/blur：WheelEvent.bubbles 恒为 false，但存在捕获阶段，故归入捕获委托
+//focus/blur 不冒泡，只能靠捕获趟拿；wheel 本身冒泡（bubbles: true），归捕获与 passive 语义一致
 const CAPTURE_EVENTS = new Set([
   'focus', 'blur', 'visibilitychange', 'wheel'
 ]);
@@ -250,10 +310,18 @@ const ELEMENT_EVENTS = new Set([
 interface EventState {
   //[evName, cbk, node, binded?]
   bindList: Array<[string, Function, Node, Function?]>
+  /**
+   * flush 时仍游离在文档外的条目：首屏模板、子视图 fragment 在插入前就会 flush，
+   * 此刻不能按元素逐个挂监听（否则节点会被组件级 AbortController 持有到销毁）。
+   * 先寄存，待节点进入文档后再按委托绑定。
+   */
+  deferredBindings: Array<[string, Function, Node, Function?]>
+  /** 已完成一轮寄存的微任务重试（防止永久游离的条目无限重排） */
+  deferredBindScheduled: boolean
   //{ name@fnName : fn }
   docoEventMap: Map<string, Function>
-  //node -> (evName + 相位桶) -> [{ handler, flags }]
-  handlerMap: WeakMap<Element, Map<string, Array<{ handler: EvHadler; flags: ModiFlags }>>>
+  //node -> (evName + 相位桶) -> [{ handler, flags, fired? }]
+  handlerMap: WeakMap<Element, Map<string, Array<DelegEntry>>>
   //无法 signal 化的注册（扩展事件全局监听）释放函数集合
   releaseList: Array<Function>
   //'b:'|'c:' + evName
@@ -263,6 +331,13 @@ interface EventState {
   dispatchB: (e: Event) => void
 }
 
+/** 委托条目；`fired` 只用于「带键鼠过滤的 once」——派发层据此在真正触发后摘表 */
+interface DelegEntry {
+  handler: EvHadler
+  flags: ModiFlags
+  fired?: { v: boolean }
+}
+
 const ComponentEventStateMap = new WeakMap<CompElem, EventState>()
 
 function getState(comp: CompElem): EventState {
@@ -270,6 +345,8 @@ function getState(comp: CompElem): EventState {
   if (!s) {
     s = {
       bindList: [],
+      deferredBindings: [],
+      deferredBindScheduled: false,
       docoEventMap: new Map(),
       handlerMap: new WeakMap(),
       releaseList: [],
@@ -329,19 +406,40 @@ function collectFamilyEvents(ctor: Function): Array<Record<string, any>> {
   return merged
 }
 
-export function bindEvents(comp: CompElem<any>) {
+/**
+ * 统一 flush 事件绑定队列。
+ *
+ * @param forceDetached 微任务兜底专用：仍游离在文档外的条目也按逐元素监听绑定。
+ *   常规调用只处理已入文档的节点，其余寄存到 `deferredBindings`，等节点插入后
+ *   （mount 末尾 / 子视图插入后 / 插槽 append 后）再走 shadowRoot 委托。
+ */
+export function bindEvents(comp: CompElem<any>, forceDetached = false) {
   let s = getState(comp)
 
   //1. render & subview
   const pending = s.bindList
-  if (pending.length > 0) {
+  if (pending.length > 0 || s.deferredBindings.length > 0) {
     s.bindList = []
-    for (let i = 0; i < pending.length; i++) {
-      let v: any = pending[i]
+    const deferred = s.deferredBindings
+    s.deferredBindings = []
+    // 上一轮寄存的条目与本轮新增合并后统一处理
+    const all = pending.length > 0
+      ? (deferred.length > 0 ? pending.concat(deferred) : pending)
+      : deferred
+    for (let i = 0; i < all.length; i++) {
+      let v: any = all[i]
       let evName = v[0], cbk = v[1], node = v[2]
       if (!node) continue
       if (v[3]) continue
       if (!cbk) continue
+      // 首屏模板 / 子视图 fragment 在插入前就会 flush：此刻注册会退化成逐元素监听，
+      // 并被组件级 AbortController 强持有（keyed 删除的行节点直到组件销毁才释放）。
+      // 先寄存，待节点入文档后再按委托绑定；微任务兜底对「始终没进文档」的条目
+      // 继续按逐元素绑定。
+      if (!forceDetached && node instanceof Element && !node.isConnected) {
+        s.deferredBindings.push(v)
+        continue
+      }
       if (cbk === noop) {
         const f = parseEventName(evName).flags
         if (!f.prevent && !f.stop) continue
@@ -353,6 +451,7 @@ export function bindEvents(comp: CompElem<any>) {
       registerEvent(comp, evName, handler, node)
       v[3] = noop
     }
+    if (s.deferredBindings.length > 0) scheduleDeferredBind(comp)
   }
 
   //2. @event（原型链合并结果类级缓存，实例侧只按 docoEventMap 去重防重复注册）
@@ -363,12 +462,37 @@ export function bindEvents(comp: CompElem<any>) {
       let key = name + '@' + fnName
       if (s.docoEventMap.has(key)) continue
       let eventTarget = targetFn ? targetFn(comp) : comp
+      // 类型上只允许同步返回 Element/Window：过去签名写了 Promise 却从不 await，
+      // 落到 addEventListener 上是 TypeError。这里给出可读报错而不是静默崩。
+      if (eventTarget != null && typeof (eventTarget as any).then === 'function') {
+        showTagError(comp.constructor.name, `@event('${name}') 的 targetFn 必须同步返回 Element/Window，不支持 Promise`)
+        continue
+      }
       let cbk = fieldGet(comp, fnName) as Function
       let handler = cbk && needBind(cbk) ? bindOnce(cbk, comp) : cbk
       registerEvent(comp, name, handler, eventTarget)
       s.docoEventMap.set(key, handler)
     }
   }
+}
+
+/**
+ * 寄存条目的微任务兜底：
+ * 插入与本轮 flush 都在同一同步任务里，节点此刻应已入文档；
+ * 若仍未入文档（节点被外部持有、稍后才 append），退回逐元素监听。
+ */
+function scheduleDeferredBind(comp: CompElem<any>) {
+  const s = getState(comp)
+  if (s.deferredBindScheduled) return
+  s.deferredBindScheduled = true
+  Promise.resolve().then(() => {
+    s.deferredBindScheduled = false
+    if (comp.isDestroyed) {
+      s.deferredBindings = []
+      return
+    }
+    bindEvents(comp, true)
+  })
 }
 
 /**
@@ -410,7 +534,8 @@ export function matchEmit(ctor: Function, evName: string): boolean {
 
 export function emitEvent(comp: CompElem, node: Element, evName: string, arg: Record<string, any>) {
   let evFn = get(comp._subComponentEventMap.get(node), evName)
-  if (isFunction(evFn)) evFn.call(comp, arg)
+  // 同一次 emit 的多个监听共用一个 batch（监听里连写多个 state 只 flush 一轮）
+  if (isFunction(evFn)) batch(() => evFn.call(comp, arg))
 }
 
 /**
@@ -482,6 +607,9 @@ export function registerEvent(comp: CompElem<any>, fullName: string, cbk: EvHadl
     if (ctor) {
       let declared = matchEmit(ctor, evName)
       if (declared) {
+        if (process.env.DEV && (f.prevent || f.stop || f.self)) {
+          showWarn(`component event "${evName}": prevent/stop/self have no effect on component events (no DOM event is dispatched)`)
+        }
         addEmitEvent(node, comp, evName, wrapControlFn(cbk, f, true))
         return
       }
@@ -510,11 +638,17 @@ export function registerEvent(comp: CompElem<any>, fullName: string, cbk: EvHadl
   }
 }
 
+/**
+ * 节点是否属于本组件的视图树。
+ *
+ * 以 `eventRoot`（shadowRoot）判包含关系：多根模板、首屏 `forEach` 首批、插槽内容
+ * 都覆盖在内。用 `renderRoot` 会漏掉「第一个顶层元素」之外的全部节点。
+ */
 function isInRenderTree(comp: CompElem<any>, node: Element | Window | Document): boolean {
   if (!(node instanceof Element)) return false
-  let root = comp.renderRoot as HTMLElement | undefined
+  const root = comp.eventRoot
   if (!root) return false
-  return node === root || root.contains(node)
+  return node === (root as unknown as Element) || root.contains(node)
 }
 
 /**
@@ -530,7 +664,18 @@ function registerDelegation(comp: CompElem<any>, evName: string, cbk: EvHadler, 
     registerElementEvent(comp, evName, cbk, f, node)
     return
   }
-  let { handler } = applyEventModifiers(cbk, f, true)
+  // 带键鼠过滤的 once 由最内层 once() 收尾（见 hasInputFilter），派发层拿不到
+  // 「是否真的触发」的信号：这里在用户回调最内层打标，派发后据此摘表。
+  let fired: { v: boolean } | undefined
+  let raw: EvHadler = cbk
+  if (f.once && hasInputFilter(f)) {
+    fired = { v: false }
+    raw = (e: Event) => {
+      fired!.v = true
+      cbk(e)
+    }
+  }
+  let { handler } = applyEventModifiers(raw, f, true)
   let s = getState(comp)
   let map = s.handlerMap.get(node)
   if (!map) {
@@ -543,15 +688,18 @@ function registerDelegation(comp: CompElem<any>, evName: string, cbk: EvHadler, 
     entries = []
     map.set(bucket, entries)
   }
-  entries.push({ handler, flags: f })
+  entries.push({ handler, flags: f, fired })
 }
 
 /**
- * 懒挂载委托监听：首次注册某事件类型时在 renderRoot 上挂载
+ * 懒挂载委托监听：首次注册某事件类型时在 `eventRoot`（shadowRoot）上挂一条。
+ *
+ * 锚在 shadowRoot 而不是首个顶层元素：多根模板、首屏 `forEach` 首批、插槽内容全部
+ * 走同一条委托，不逐个元素挂监听。
  * @returns 挂载成功
  */
 function ensureDelegationListener(comp: CompElem<any>, evName: string, capture: boolean): boolean {
-  let root = comp.renderRoot as HTMLElement | undefined
+  const root = comp.eventRoot as EventTarget | undefined
   if (!root) return false
   initEventHandlers(comp)
   let s = getState(comp)
@@ -574,7 +722,7 @@ function registerElementEvent(comp: CompElem<any>, evName: string, cbk: EvHadler
 }
 
 function dispatchDelegated(comp: CompElem<any>, e: Event, capturing: boolean) {
-  let root = comp.renderRoot as HTMLElement | undefined
+  const root = comp.eventRoot as unknown as EventTarget | undefined
   if (!root) return
   // 桶由监听器自身注册相位决定，而非 eventPhase：视图单根时 root===target，
   // capture/bubble 两个监听都在 AT_TARGET 触发，phase 区分不了自己是谁 ⇒ 每个桶会被两个监听各跑一遍（双派发）
@@ -589,28 +737,51 @@ function dispatchDelegated(comp: CompElem<any>, e: Event, capturing: boolean) {
   const pi0 = capturing ? endIndex : 0
   const piEnd = capturing ? -1 : endIndex + 1
   const piStep = capturing ? -1 : 1
-  outer: for (let pi = pi0; pi !== piEnd; pi += piStep) {
-    const el = path[pi];
-    if (!(el instanceof HTMLElement)) continue
-    const map = s.handlerMap.get(el)
-    if (!map) continue
+  // 整趟派发共用一个 batch：同一事件命中的多个 handler 只 flush 一轮
+  batch(() => {
+    outer: for (let pi = pi0; pi !== piEnd; pi += piStep) {
+      const el = path[pi];
+      if (!(el instanceof Element)) continue
+      const map = s.handlerMap.get(el)
+      if (!map) continue
 
-    const entries = map.get(bucket)
-    if (entries === undefined || entries.length === 0) continue
+      const entries = map.get(bucket)
+      if (entries === undefined || entries.length === 0) continue
 
-    for (let i = 0; i < entries.length; i++) {
-      let entry = entries[i]
-      if (entry.flags.self && e.target !== el) continue
-      if (entry.flags.once) {
-        entries.splice(i, 1)
-        i--
-        if (entries.length < 1) map.delete(bucket)
+      for (let i = 0; i < entries.length; i++) {
+        let entry = entries[i]
+        if (entry.flags.self && e.target !== el) continue
+        // 带键鼠过滤的 once 由 handler 自身（最内层 once）收尾：此处预摘会在
+        // 第一个不匹配的事件上就把它消耗掉
+        if (entry.flags.once && !hasInputFilter(entry.flags)) {
+          entries.splice(i, 1)
+          i--
+          if (entries.length < 1) map.delete(bucket)
+        }
+        // 逐个隔离：一个 handler 抛错不打断整趟派发（同节点其余 handler 仍要跑，
+        // 外层组件的捕获趟也不该被牵连），与信号 / 清理链的隔离口径一致
+        try {
+          entry.handler(e)
+        } catch (err) {
+          // 事件回调的异常口径：就地隔离后走 console.error（showError）；
+          // effect 内的异常走 onEffectError。两者刻意分开——事件回调不在调度器里，
+          // 没有可归属的 effect，统一走 effect 错误钩子会丢失真实来源。
+          showError('event handler (' + e.type + ')', err)
+        }
+        // 带键鼠过滤的 once：用户回调真正跑过才摘表（预摘会在被过滤的事件上误消耗）
+        if (entry.fired !== undefined && entry.fired.v) {
+          const at = entries.indexOf(entry)
+          if (at > -1) {
+            entries.splice(at, 1)
+            i--
+            if (entries.length < 1) map.delete(bucket)
+          }
+        }
+
+        if (entry.flags.stop) break outer
       }
-      entry.handler(e)
-
-      if (entry.flags.stop) break outer
     }
-  }
+  })
 }
 
 export function releaseEventHandlers(comp: CompElem<any>) {

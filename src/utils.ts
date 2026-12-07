@@ -23,6 +23,15 @@ export function _getSuper(cls: CompElem) {
 export function isBooleanProp(type: any) {
   return type === Boolean || some(type, t => t === Boolean)
 }
+/**
+ * prop 声明是否接受字符串（`String` 或 `[String, Number]` 这类联合）。
+ *
+ * 用于「字面量 "undefined" 视为无值」的兜底：联合类型里含 String 时
+ * 字符串字段必须能持有任意文本，不能按非字符串 prop 转成 null。
+ */
+export function hasStringType(type: any) {
+  return type === String || some(type, t => t === String)
+}
 //返回boolean值或非boolean值
 export function getBooleanValue(v: any) {
   let val = v
@@ -74,7 +83,7 @@ export function convertValue(v: string, types: Array<Constructor<any>>) {
       break
     }
   } catch (error) {
-    throw new Error(`Convert attribute error with ` + v)
+    throw new Error(`Convert attribute error with ` + v, { cause: error })
   }
   return val
 }
@@ -85,13 +94,21 @@ export const DomUtil = {
       startNode?.parentNode?.removeChild(startNode)
       return;
     }
+    const parent = startNode.parentNode
+    // 终结点已先脱离时不能顺着 nextSibling 扫下去：那会把「终点之后」的兄弟一起删光
+    if (!parent || endNode.parentNode !== parent) {
+      parent?.removeChild(startNode)
+      return;
+    }
     let nextNode = startNode.nextSibling
     while (nextNode && nextNode !== endNode) {
-      nextNode?.parentNode?.removeChild(nextNode)
+      parent.removeChild(nextNode)
       nextNode = startNode.nextSibling
     }
   },
-  //清除dom内容并释放内存
+  /**
+   * 销毁容器内（含深层）的嵌套 CompElem —— **只收实例，不摘 DOM**
+   */
   clear(container: Element | ShadowRoot | null) {
     if (!container) return
 
@@ -143,7 +160,14 @@ export function freezeSubComponents(root: Node) {
     for (let i = 0, l = children.length; i < l; i++) collect(children[i])
   }
   collect(root)
-  for (let i = 0, l = comps.length; i < l; i++) comps[i].__freeze()
+  for (let i = 0, l = comps.length; i < l; i++) {
+    // 单个子组件的 beforeDestroyed() 抛错不能让同批其余组件保留响应能力
+    try {
+      comps[i].__freeze()
+    } catch (err) {
+      showError('nested component freeze', err)
+    }
+  }
 }
 
 export function isCompElemNode(node: Element) {
@@ -186,7 +210,8 @@ export function _queryGet(selector: string, all: boolean, once: boolean, context
     QueryCacheMap.set(context, cMap)
   }
   if (once && cMap.has(selector)) return cMap.get(selector)
-  const root = context.shadowRoot
+  // closed 模式下 `shadowRoot` 为 null：查询必须走内部句柄
+  const root = context._shadowRoot() ?? context.shadowRoot
   const el = all ? root?.querySelectorAll(selector) : root?.querySelector(selector)
   const found = all ? (el as any)?.length : el
   if (once && found) cMap.set(selector, el)

@@ -10,8 +10,8 @@
  *   3. 只做一次强制重排，再逐元素取实际创建的动画（读阶段）
  *   4. 每个元素等自己的全部动画结束，全部落定后再统一 cleanup/finalize
  */
-import type { TransitionSpec } from '../types'
 import { map, parseDuration } from 'myfx'
+import type { TransitionSpec } from '../types'
 import { showError } from '../utils'
 
 export const LEAVING_ATTR = 'data-ce-leaving'
@@ -33,11 +33,6 @@ export type NormalizedSpec = {
   /** 本批的起始序号；缺省时按元素在批内的下标取 */
   index?: number
 }
-
-const raf: (cb: () => void) => void =
-  typeof requestAnimationFrame === 'function'
-    ? (cb) => requestAnimationFrame(cb)
-    : (cb) => { setTimeout(cb, 16) }
 
 /**
  * 两帧后执行；`setTimeout(100)` 兜底先到先跑。
@@ -63,9 +58,9 @@ export function nextFrame(cb: () => void): void {
   const tick = () => {
     frames++
     if (frames >= 2) run()
-    else raf(tick)
+    else requestAnimationFrame(tick)
   }
-  raf(tick)
+  requestAnimationFrame(tick)
   let checks = 0
   timer = setInterval(() => {
     // 隐藏页 + 兜底上限（3s）：避免 rAF 迟迟不来时定时器与节点永久悬着
@@ -74,10 +69,14 @@ export function nextFrame(cb: () => void): void {
   }, 100)
 }
 
+let reducedMotionQuery: MediaQueryList | undefined
+
 /** 系统层是否要求减少动效；为真时所有过渡都退化为同步路径 */
 export function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (typeof window === 'undefined') return false
+  reducedMotionQuery ??= window.matchMedia('(prefers-reduced-motion: reduce)')
+  // 实时读 `matches`：用户中途改系统设置也能立刻生效（query 对象本身会跟着更新）
+  return reducedMotionQuery.matches
 }
 
 /** 规整 spec：字符串 → `ce-<name>` 前缀（enter / leave 共用） */
@@ -249,7 +248,12 @@ function cssAnimationsOf(el: Element): Animation[] {
   const out: Animation[] = []
   for (let i = 0; i < list.length; i++) {
     const a = list[i] as any
-    if (a.transitionProperty !== undefined || a.animationName !== undefined) out.push(list[i])
+    if (a.transitionProperty === undefined && a.animationName === undefined) continue
+    // 元素自带的长驻动画（`animation: spin 1s infinite`）永远不结束：
+    // 收进来只会让每次过渡落定都卡在超时兜底上
+    const timing = a.effect?.getTiming() as any
+    if (timing && timing.iterations === Infinity) continue
+    out.push(list[i])
   }
   return out
 }
@@ -598,7 +602,7 @@ function drain() {
   }
   if (reflowEl) void reflowEl.offsetHeight
 
-  // 读阶段 + 等待：时长从动画对象自身取，不再解析 computed style
+  // 读阶段 + 等待：时长从动画对象自身取
   for (let i = 0; i < live.length; i++) {
     const job = live[i]
     let remaining = job.els.length
@@ -609,20 +613,6 @@ function drain() {
       const el = job.els[j]
       if (!el.isConnected) {
         one()
-        continue
-      }
-
-      // 老浏览器（没有 getAnimations）退回「解析 computed style + 事件计数」
-      if (typeof el.getAnimations !== 'function') {
-        // 显式 duration 时 computed style 里的时长不作数，delay 另有内联写入，需自己加
-        const ms = job.duration !== undefined
-          ? job.duration + (job.delay ?? 0)
-          : transitionMsOf(el)
-        if (ms <= 0) {
-          one()
-          continue
-        }
-        job.waits.push(whenTransitionEnds(el, ms, one))
         continue
       }
 

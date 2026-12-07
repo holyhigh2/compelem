@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>compelem 人工看板</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 28px 64px; background: #f4f6f9; color: #1c2430;
+    font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header { max-width: 1180px; margin: 0 auto 18px; }
+  h1 { margin: 0 0 6px; font-size: 20px; }
+  header p { margin: 0; color: #63707f; font-size: 13px; }
+  header code { background: #e7ecf2; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+
+  .grid { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .card {
+    background: #fff; border: 1px solid #e2e8ef; border-radius: 12px; padding: 16px 16px 14px;
+    box-shadow: 0 1px 2px rgba(20, 35, 55, .04);
+  }
+  .card.wide { grid-column: 1 / -1; }
+  .card h2 { margin: 0 0 4px; font-size: 14px; letter-spacing: .2px; }
+  .card h2 span { color: #93a0ae; font-weight: 400; margin-left: 6px; font-size: 12px; }
+  .hint { margin: 0 0 12px; color: #63707f; font-size: 12.5px; }
+  .hint b { color: #31414f; font-weight: 600; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  button {
+    font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 7px; cursor: pointer;
+    border: 1px solid #ccd6e0; background: #fff; color: #26303f;
+  }
+  button:hover { background: #f2f6fb; border-color: #b6c5d4; }
+  button.primary { background: #1a6fe8; border-color: #1a6fe8; color: #fff; }
+  button.primary:hover { background: #1560cf; }
+
+  .stage { border: 1px dashed #dde4ec; border-radius: 9px; padding: 12px; background: #fbfcfe; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .split h3 { margin: 0 0 8px; font-size: 12px; color: #63707f; font-weight: 600; }
+
+  dl.probe {
+    display: grid; grid-template-columns: auto 1fr; gap: 3px 12px;
+    margin: 12px 0 0; padding: 10px 12px; background: #f7f9fc; border-radius: 8px;
+    font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  dl.probe dt { color: #7b8794; }
+  dl.probe dd { margin: 0; color: #1c2430; }
+
+  .slotted { color: rgb(0, 130, 60); }
+  a.card-link {
+    display: block; text-decoration: none; color: inherit;
+    background: #fff; border: 1px solid #e2e8ef; border-radius: 12px; padding: 16px;
+  }
+  a.card-link:hover { border-color: #b6c5d4; background: #fbfcfe; }
+  a.card-link h2 { margin: 0 0 4px; font-size: 14px; }
+  a.card-link p { margin: 0; color: #63707f; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>compelem 人工看板</h1>
+  <p>这里只放<b>自动断言看不见</b>的东西：时序、占位、作用域、焦点。断言能覆盖的部分仍归 <code>vitest</code> / <code>playwright</code>。</p>
+</header>
+
+<div class="grid">
+
+  <section class="card wide">
+    <h2>1 · 离场占位<span>列表删除中间项</span></h2>
+    <p class="hint">两边都跑 900ms 淡出 + 450ms 补位。<b>左边没有脱流规则</b>：离场项在落定前仍占位，剩余项原地等到 900ms 后的落定瞬间<b>硬跳</b>一格（那次变更发生在 FLIP 采样窗口之外，<code>move</code> 抓不到）；
+      <b>右边加了 <code>[data-ce-leaving]{position:absolute}</code></b>：缝隙在开头 450ms 内平滑滑上，离场项自己漂到顶部淡出。这是所有结构指令（<code>ifElse</code>/<code>when</code>/插槽换内容）共有的现象。</p>
+    <div class="bar">
+      <button id="btn-plain">左边：删除第 2 项</button>
+      <button id="btn-detached">右边：删除第 2 项</button>
+      <button id="btn-reset" class="primary">一起重置</button>
+    </div>
+    <div class="stage split">
+      <div><h3>无脱流 · 落定瞬间硬跳</h3><pg-list-plain id="plain"></pg-list-plain></div>
+      <div><h3>有脱流 · 补位平滑</h3><pg-list-detached id="detached"></pg-list-detached></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>2 · FLIP 重排<span>WAAPI，不写内联 transform</span></h2>
+    <p class="hint">元素从旧位置滑到新位置。<b>反复快速点击</b>：上一次动画会先被 <code>cancel()</code> 再从当下位置接上，不应出现先跳一下再走的抖动。</p>
+    <div class="bar">
+      <button id="btn-reverse">反转顺序</button>
+      <button id="btn-shuffle">首项移到末尾</button>
+    </div>
+    <div class="stage"><pg-flip id="flip"></pg-flip></div>
+  </section>
+
+  <section class="card">
+    <h2>3 · show 的 display 时序<span>隐藏 ≠ 立刻 display:none</span></h2>
+    <p class="hint">点隐藏后，块会先淡出；面板里 <code>display</code> 仍是 <code>block</code>、<code>data-ce-leaving</code> 为 <code>true</code>，
+      约 900ms 后才变成 <code>none</code>。这就是「回调在落定之后才收到 false」的来源。</p>
+    <div class="bar"><button id="btn-show" class="primary">切换显示</button></div>
+    <div class="stage"><pg-show id="showbox"></pg-show></div>
+    <dl class="probe" id="probe-show"></dl>
+  </section>
+
+  <section class="card">
+    <h2>4 · 插槽样式作用域<span>slotted 内容在 light DOM</span></h2>
+    <p class="hint">组件 shadow 里写了 <code>.slotted{color:red}</code>，但插槽内容是宿主的 light DOM 节点，<b>匹配不到</b>；
+      页面文档里的 <code>.slotted{color:green}</code> 才生效。所以给插槽内容写样式，只能写在 document 或父组件 shadow 里。</p>
+    <div class="stage">
+      <pg-slotbox id="slotbox"><span class="slotted">我是 slotted 内容</span></pg-slotbox>
+    </div>
+    <dl class="probe" id="probe-slot"></dl>
+  </section>
+
+  <section class="card wide">
+    <h2>5 · closed + delegatesFocus<span>外部不可读、焦点自动内穿</span></h2>
+    <p class="hint">组件以 <code>@tag('pg-secret', { shadow: { mode: 'closed', delegatesFocus: true } })</code> 注册。
+      点「宿主获得焦点」后：<code>shadowRoot</code> 对页面恒为 <code>null</code>，但内容正常渲染，且焦点落在内部第一个 input 上。</p>
+    <div class="bar"><button id="btn-focus" class="primary">宿主获得焦点</button></div>
+    <div class="stage"><pg-secret id="secret"></pg-secret></div>
+    <dl class="probe" id="probe-secret"></dl>
+  </section>
+
+  <section class="card wide">
+    <h2>6 · 换分支的并排<span>ifElse 切换：新旧短暂并存</span></h2>
+    <p class="hint">两边都是 flex 容器。<b>左边没有脱流</b>：离场分支在落定前仍占一格宽，新旧并排 → 新分支落定瞬间左移（实测 127px）；
+      <b>右边加了 <code>[data-ce-leaving]{position:absolute}</code></b>：新分支立刻落位，旧分支原地淡出。<code>ifElse</code> / <code>when</code> 共用这条路径。</p>
+    <div class="bar"><button id="btn-branch" class="primary">切换分支（两边同步）</button></div>
+    <div class="stage split">
+      <div><h3>无脱流 · 并排后横跳</h3><pg-branch id="branch-plain"></pg-branch></div>
+      <div><h3>有脱流 · 原地淡出</h3><pg-branch id="branch-detach" detach></pg-branch></div>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <h2>7 · 函数型插槽换内容<span>上下堆叠 → 高度塌陷</span></h2>
+    <p class="hint">子组件模板写 <code>&lt;slot transition="fade" name="body"&gt;</code>，父组件用 <code>slot(cbk, 'body')</code> 提供内容，块级容器里 3 行 ↔ 1 行。
+      <b>左边新旧内容上下堆叠</b>：宿主高度 77 → <b>112</b>（离场项仍占位）→ 落定塌回 38，下面所有内容纵向跳 74px；<b>右边脱流后全程 38px</b>。
+      脱流的定位基准是<b>宿主元素</b>，宿主带 padding 会残留几像素微跳——这里刻意不加 padding。</p>
+    <div class="bar"><button id="btn-slotswap" class="primary">切换内容（两边同步）</button></div>
+    <div class="stage split">
+      <div><h3>无脱流 · 高度塌陷</h3><pg-slot-swap id="slotswap-plain"></pg-slot-swap></div>
+      <div><h3>有脱流 · 高度不变</h3><pg-slot-swap id="slotswap-detach" detach></pg-slot-swap></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>8 · emit-native 的边界<span>静默失效，不报错</span></h2>
+    <p class="hint">子组件带 <code>emit-native</code>，<code>emit()</code> 改发原生 <code>CustomEvent</code>——但 <code>bubbles:false</code> + <code>composed:false</code>。
+      于是只有<b>直接挂在子元素上</b>的监听收得到，挂到宿主、document 上都是 0，且没有告警。想让它穿出 shadow，目前只能自己 <code>dispatchEvent</code>。</p>
+    <div class="bar"><button id="btn-emit" class="primary">让内层 emit 一次</button></div>
+    <div class="stage"><pg-outer id="emit-outer"></pg-outer></div>
+    <dl class="probe" id="probe-emit"></dl>
+  </section>
+
+  <section class="card">
+    <h2>9 · refreshing 保旧值<span>@resource 换参</span></h2>
+    <p class="hint">每次请求 900ms。点「换参数」后状态变 <code>refreshing</code>，<b>旧值必须一直留在屏幕上</b>（不闪空、不塌成骨架），900ms 后才换成新值。
+      断言只能验「data 没被清掉」，验不了「看起来有没有闪」。</p>
+    <div class="bar"><button id="btn-res" class="primary">换参数（id + 1）</button></div>
+    <div class="stage"><pg-res id="resbox"></pg-res></div>
+    <dl class="probe" id="probe-res"></dl>
+  </section>
+
+  <section class="card">
+    <h2>10 · <code>--ce-i</code> 阶梯<span>同批插入的错峰</span></h2>
+    <p class="hint">一次插入 5 项，同批共用 <code>--ce-i</code> = 0…4，CSS 里 <code>transition-delay: calc(var(--ce-i) * 90ms)</code>，逐个淡入而不是齐刷出现。
+      断言只验属性写上了，验不了节奏对不对。</p>
+    <div class="bar">
+      <button id="btn-stagger" class="primary">插入 5 项</button>
+      <button id="btn-stagger-clear">清空</button>
+    </div>
+    <div class="stage"><pg-stagger id="stagger"></pg-stagger></div>
+  </section>
+
+  <a class="card-link" href="/pages/tt-demo.html">
+    <h2>11 · Trusted Types 三态 →</h2>
+    <p>同一份组件在「无 CSP / 强制 TT 未放行 / 放行 compelem」三个 iframe 里的建树结果对比。</p>
+  </a>
+
+</div>
+
+<script type="module" src="./playground.ts"></script>
+</body>
+</html>

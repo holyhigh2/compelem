@@ -17,7 +17,7 @@ import { addUninitializedSubComponentProp } from "../utils";
  * @param updateProp 绑定模型变更时的监控属性，默认 value
  * @param modelProp 当初始模型路径不存在时可指定路径
  */
-export const model = directive(function Model(modelValue: any, updateProp: string = 'value', modelProp?: string) {
+export const model = /*#__PURE__*/ directive(function Model(modelValue: any, updateProp: string = 'value', modelProp?: string) {
   return (pointNode: Node, [modelValue, updateProp, modelProp]: any[], oldArgs: any[] | undefined, { varChain, renderComponent }: { renderComponent: CompElem; varChain: string[] }) => {
 
     updateProp = updateProp ?? 'value'
@@ -37,6 +37,9 @@ export const model = directive(function Model(modelValue: any, updateProp: strin
           let opt = find(node.querySelectorAll('option'), n => n.value == newValue)
           if (opt) {
             opt.selected = true
+          } else if (node.selectedIndex > -1) {
+            // 模型值在 option 里不存在：必须清掉旧选中，否则视图停在上一项（模型与视图脱节）
+            node.selectedIndex = -1
           }
         } else {
           set(node, updateProp, newValue)

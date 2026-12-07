@@ -56,13 +56,6 @@ function resolvePath(root: Node, path: readonly number[]): Node {
   return n as Node
 }
 
-/** fragment 的直接子节点快照（入场挂类需要在插入前拿到节点数组） */
-function childNodesOf(fragment: DocumentFragment): Node[] {
-  const out: Node[] = []
-  const cn = fragment.childNodes
-  for (let i = 0; i < cn.length; i++) out.push(cn[i])
-  return out
-}
 
 export function renderTemplate(component: CompElem<any>, tmplM: TemplateMeta, built?: {
   fragment: DocumentFragment
@@ -155,6 +148,9 @@ export function renderTemplate(component: CompElem<any>, tmplM: TemplateMeta, bu
             const varChain = resolveVarChain(upm)
             const textDirMap = (component as any).__dirNodeMap
             if (textDirMap !== undefined) textDirMap.set(currentNode, newUp)
+            // 首屏 INIT 用过的值 = 第一个更新周期的「旧值」：初值恰为 undefined 时
+            // 没有它就无法区分「首次更新」与「上一轮就是 undefined」
+            seedOldArg(newUp, args)
             textDirectives.push([currentNode, attrName, slotComponent, executor, args, varChain, newUp])
           }
         } else if (upm.isDirective) {
@@ -169,7 +165,8 @@ export function renderTemplate(component: CompElem<any>, tmplM: TemplateMeta, bu
             else if (Array.isArray(prev)) prev.push(newUp)
             else dirMap.set(currentNode, [prev, newUp])
           }
-          direcitves.push([currentNode, attrName, slotComponent, executor, args, varChain, upm.directiveType])
+          seedOldArg(newUp, args)
+          direcitves.push([currentNode, attrName, slotComponent, executor, args, varChain, upm.directiveType, newUp])
         }
         upAry.push(newUp)
       }
@@ -222,6 +219,18 @@ function cloneBuiltTemplate(tmplM: TemplateMeta): BuiltTemplate {
 }
 
 const isPropPoint = (upm: any): boolean => !!(upm.isProp || upm.isPropPerfix)
+
+/**
+ * 记录首屏 INIT 用过的指令实参第 0 位，作为第一个更新周期的「旧值」。
+ *
+ * 编译器产物的 `let ov` 无初始值，首次更新拿到 `undefined`；
+ * 不播种会让「初值 undefined → 第一个真值」被判成等值（REFRESH），子视图永远插不进来。
+ */
+export function seedOldArg(up: any, args: any[] | undefined) {
+  if (up === undefined || args === undefined) return
+  up.__iv = args[0]
+  up.__ivk = true
+}
 
 /**
  * 主模板 pointEffects → 工厂数组，按 `__ce_static__` **类级缓存**
@@ -452,9 +461,6 @@ export function buildSubTemplateView(ctx: CompElem<any>, tmplFn: TplFn, ...args:
   const out: Node[] = []
   const cn = rs.childNodes
   for (let i = 0, l = cn.length; i < l; i++) out.push(cn[i])
-  // 子模板的事件条目在 renderTemplate 里只是压进 owner 的 bindList，
-  // 换代重建时必须在此 flush —— 首屏靠挂载末尾那次 bindEvents 侥幸覆盖，
-  // 不补这一句则第二代起全部绑定失效（插槽内容读不到 @close 之类）
   bindEvents(ctx)
   // 本代 UpdatePoint 树挂到首个产出节点上（内部机制，业务勿读写）：
   // #updateSlot 的常驻 effect 在 replace/dispose 时经 onCleanup 摘取回收
@@ -506,6 +512,8 @@ export function insertSubView(node: Node, point: UpdatePoint, tmplFn: TplFn, tmp
   valueAry = valueAry ?? [0]
   //延迟初始化
   let fragment: DocumentFragment | undefined = keyFn ? document.createDocumentFragment() : undefined
+  /** 非 key 路径本次调用产出的根节点（多项时累加） */
+  let collectedRoots: Node[] | undefined
   let subViewId = get(node, '__anchor__')
   const keyProp = '__c-' + subViewId
   const addItem = (v: any, k: any, i: number) => {
@@ -514,7 +522,7 @@ export function insertSubView(node: Node, point: UpdatePoint, tmplFn: TplFn, tmp
     // 子模板取值一律走 fx
     const [rs, upAry] = renderTemplate(component, tmplM, built, { fx: subFx, itemArgs: [v, k, i] })
     // 本子项的 item 值信号。key 先算一次，cell 登记与节点标记共用
-    const itemKey = keyFn ? keyFn.call(component, v, k, i) + '' : String(i)
+    const itemKey = keyFn ? String(keyFn.call(component, v, k, i)) : String(i)
     const cell = signal(v)
       ; (point.subCells ??= {})[itemKey] = cell
     if (!keyFn) (point as any).__renderedTmpl = tmplFn
@@ -525,6 +533,10 @@ export function insertSubView(node: Node, point: UpdatePoint, tmplFn: TplFn, tmp
     const rn = rs.childNodes
     const roots: Node[] = []
     for (let ri = 0, rl = rn.length; ri < rl; ri++) roots.push(rn[ri])
+    // 入场类按**本批第几项**编号（同一项的多根共享该序号）：
+    // 整段 fragment 一起挂类会让多根项的各根拿到不同序号、长列表一次性出现时
+    // 按绝对位置算出数秒的 `calc(var(--ce-i) * 70ms)` 延迟
+    prepareEnter(roots, (component as any).__firstBuild ? null : enter, i)
     if (keyFn) {
       const key = itemKey
       for (let ri = 0; ri < roots.length; ri++) {
@@ -537,8 +549,13 @@ export function insertSubView(node: Node, point: UpdatePoint, tmplFn: TplFn, tmp
       }
       fragment!.append(rs)
     } else {
-      fragment = rs
-      point.subViewRootNodes = roots
+      // 非 key 路径也可能一次传入多项（第三方结构指令）：逐项累到 fragment，
+      // 不能 `fragment = rs` 覆盖——那只会插进最后一项。
+      // 根节点同样只在**本次调用内**累加：跨调用 concat 会把上一次已摘除的旧节点留在表里
+      if (fragment === undefined) fragment = document.createDocumentFragment()
+      fragment.append(rs)
+      if (collectedRoots === undefined) collectedRoots = roots.slice()
+      else for (let ri = 0; ri < roots.length; ri++) collectedRoots.push(roots[ri])
       for (let ui = 0; ui < upAry.length; ui++) {
         point.insert(upAry[ui])
       }
@@ -557,15 +574,14 @@ export function insertSubView(node: Node, point: UpdatePoint, tmplFn: TplFn, tmp
       up.varIndex = i
       point.insert(up)
     })
+  } else if (collectedRoots !== undefined) {
+    point.subViewRootNodes = collectedRoots
   }
 
   let len = fragment ? fragment.childNodes.length : 0
   if (len > 0) {
-    bindEvents(component)
-    // 挂类必须在插入前：此刻节点还在游离 fragment 里，不会被绘制。
-    // 首屏建树一律不入场（`appear` 默认关闭），否则会拖慢首次绘制。
-    prepareEnter(childNodesOf(fragment!), (component as any).__firstBuild ? null : enter)
     node.parentNode!.insertBefore(fragment!, node);
+    bindEvents(component)
   }
 }
 

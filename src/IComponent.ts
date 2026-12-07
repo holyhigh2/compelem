@@ -1,5 +1,7 @@
+import type { ContextKey, ContextRef } from "./context";
 import { CssTemplate } from "./render/CssTemplate";
 import { Template } from "./render/Template";
+import type { TplFn } from "./types";
 
 /**
  * 组件接口
@@ -33,6 +35,12 @@ export interface IComponent<T = HTMLElement> {
   get isMounted(): boolean;
   //响应式css变量
   get cssVars(): Record<string, string | number | undefined>
+  //事件委托锚点：有 shadow DOM 时是 shadowRoot，否则退回首个渲染根元素
+  get eventRoot(): ShadowRoot | HTMLElement | undefined;
+  //是否已销毁（离场动画期间即已冻结，同样为 true）
+  get isDestroyed(): boolean;
+  //ElementInternals：仅 `static formAssociated = true` 且环境支持时存在
+  get internals(): ElementInternals | undefined;
 
   //----------------------------------------------------- lifecycles —— 首次渲染
   // 1. 在props初始化及更新时调用，可添加或修改响应属性
@@ -102,12 +110,30 @@ export interface IComponent<T = HTMLElement> {
   forceUpdate(): void;
   /**
    * 向组件插入样式表，没有shadowDOM的组件调用无效
-   * @param sheet 
+   * @param sheet
+   * @returns 本次真正生效的样式表；`null` 表示该组件没有 shadow root（无视图组件）
    */
   insertStyleSheet(sheet: CssTemplate | CSSStyleSheet): CSSStyleSheet | null;
   /**
    * 对于组件应用于原生环境或其他相似环境没有父组件但需要更新属性时调用
    * @param props {属性名:值} 对象
+   * @param force 强制更新
    */
-  updateProps(props: Record<string, any>): void
+  updateProps(props: Record<string, any>, force?: boolean): void
+  /**
+   * 向祖先/子孙共享上下文（provide），消费端用 `inject`
+   */
+  provide<T>(key: ContextKey, value: T): void
+  /**
+   * 取祖先提供的上下文值，返回惰性响应式引用
+   */
+  inject<T>(key: ContextKey, fallback?: T): ContextRef<T>
+  /**
+   * 把编译好的子模板回调渲染成节点（回调必须带 provenance，即经 `slot()` 登记）
+   */
+  getSubViewNodes(tmplFn: TplFn, ...args: any[]): Node[]
+  /**
+   * 销毁组件：先冻结（停响应），再拆 DOM 与内部资源
+   */
+  destroy(): void
 }

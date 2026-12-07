@@ -21,24 +21,27 @@ import {
   size
 } from "myfx";
 import { getBaseSheets, getDefaultComponentProps } from "./config";
-import { ComponentUninitializedSlotFunctionMap, ComponentUninitializedSubComponentPropMap, ComponentUninitializedWrapperComponentMap, CssScopeCacheMap, NO_CHILD_EFFECT, PropTypeMap, SLOT_NAME_DEFAULT } from "./constants";
+import { ContextKey, ContextRef, createInjection, disposeContext, provideContext } from "./context";
+import { ComponentUninitializedSlotFunctionMap, ComponentUninitializedSubComponentPropMap, ComponentUninitializedWrapperComponentMap, CssScopeCacheMap, NO_CHILD_EFFECT, PropTypeMap, SLOT_NAME_DEFAULT, TagShadowOptionsMap } from "./constants";
 import { Csscope } from "./decorators/csscope";
 import { releaseResources, viewResource } from "./decorators/resource";
 import { bindEvents, emitEvent, EvHadler, registerEvent, releaseEventHandlers } from "./events/event";
 import { CompElemHelper } from "./helpers";
 import { IComponent } from "./IComponent";
 import { CssTemplate, sheetOfCssTemplate } from "./render/CssTemplate";
+import { adoptStyleSheets } from "./render/style-sheet";
 import { purgeDirNodeMap } from "./render/dir-node-map";
 import { ATTR_PREFIX_BOOLEAN, ATTR_PREFIX_EVENT, ATTR_PREFIX_PROP, ATTR_REF, buildStaticView, buildSubTemplateView } from "./render/render";
 import { resolveSubTemplateOwner } from "./render/slot-provenance";
+import { setHTML } from "./render/safe-html";
 import { Template } from "./render/Template";
 import { UpdatePoint } from "./render/UpdatePoint";
 import { walkSplitText, type TextSplitPlan } from "./render/walk";
 import { batch, effect, EffectNode, onCleanup, onFlushEnd, reportEffectError, signal, SignalNode, untrack } from "./signal";
 import { prepareEnter } from "./transition/enter";
-import { runLeave, stripViewKeyMarkers } from "./transition/leave";
-import { CompiledStatic, PropOption, SlotOptions, StateDefInternal, StateOption, TplFn } from "./types";
-import { _getSuper, camelCaseCached, DomUtil, freezeSubComponents, getBooleanValue, isBooleanProp, kebabCaseCached, showError, showTagError, showWarn, tagNameLower } from "./utils";
+import { cancelEnter, runLeave, stripViewKeyMarkers } from "./transition/leave";
+import { CompiledStatic, PropOption, SlotOptions, StateOption, TplFn } from "./types";
+import { _getSuper, camelCaseCached, DomUtil, freezeSubComponents, getBooleanValue, hasStringType, isBooleanProp, kebabCaseCached, showError, showTagError, showWarn, tagNameLower } from "./utils";
 
 let CompElemSn = 0
 const SlotCompMap = new WeakMap()
@@ -50,6 +53,8 @@ const FieldOverridePatched = new WeakSet<Function>()
 const SlotsInstalled = new WeakSet<Function>()
 /** 已按 `__ce_static__.resources` 安装过资源访问器的类（同上，类级一次性） */
 const ResInstalled = new WeakSet<Function>()
+/** 已提示过「noView 组件忽略 @tag shadow 选项」的类（避免每个实例刷屏） */
+const ShadowOptWarned = new WeakSet<Function>()
 /** 已安装的资源访问器函数（子类静态表含祖先的 key，撞上它属正常复用） */
 const ResourceGetters = new WeakSet<Function>()
 
@@ -134,6 +139,8 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
   #cid: number
   #slotPropsMap: Record<string, Partial<SlotOptions>> = {}
   #shadow: ShadowRoot;
+  /** form-associated 组件的 ElementInternals（未 opt-in 或环境不支持时为 undefined） */
+  #internals: ElementInternals | undefined
   // 动态 css 模板按调用点（strings 同一性）去重：同调用点复用同一张表并更新文本
   #dynamicSheets = new WeakMap<TemplateStringsArray, CSSStyleSheet>()
   //保存所有渲染上下文 {CompElem/Directive}
@@ -191,8 +198,29 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
   get renderRoot(): T | undefined {
     return this.#renderRoot?.deref() as T;
   }
+  /**
+   * 事件委托锚点：有 Shadow DOM 时为 shadowRoot（覆盖全部根元素，并包含首屏构建期的
+   * 顶层节点），无视图组件退回首个视图根元素。
+   *
+   * 不能用 `renderRoot`：它只是**第一个**顶层元素，多根模板里其余根上的绑定会退化成
+   * 逐元素监听；而且首屏 `insertSubView`（`forEach` 首批、插槽）发生时它还没赋值。
+   */
+  get eventRoot(): ShadowRoot | HTMLElement | undefined {
+    return this.#shadow ?? (this.#renderRoot?.deref() as HTMLElement | undefined)
+  }
+  /**
+   * `ElementInternals`：仅当子类声明 `static formAssociated = true` 且环境支持时存在。
+   *
+   * 用于 `setFormValue` / `setValidity` / `aria*` 反射等标准表单能力；未 opt-in 时为
+   * `undefined`（不要假设它总是存在）。表单生命周期见 `form*Callback` 四个钩子。
+   */
+  get internals(): ElementInternals | undefined {
+    return this.#internals
+  }
   get renderRoots(): HTMLElement[] {
-    return this.#renderRoots.flatMap(wr => wr.deref() ?? []);
+    const roots = this.#renderRoots
+    if (!roots) return []
+    return roots.flatMap(wr => wr.deref() ?? []);
   }
   get parentComponent(): CompElem | undefined {
     return this.#parentComponent?.deref();
@@ -204,8 +232,19 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
   get slotHooks() {
     return this.#slotHooks;
   }
-  get cssSheets() {
+  get cssSheets(): CSSStyleSheet[] {
     return CssScopeCacheMap.get(this.constructor)?.get(Csscope.INNER)!
+  }
+  /**
+   * **内部**：本实例的 shadow root（closed 模式下 `element.shadowRoot` 恒为 null，
+   * 这是唯一句柄）。
+   *
+   * 不对外暴露、也不做成公开 getter：公开一个「绕过 closed」的入口等于把 closed 作废；
+   * 名字带下划线是为了和 `renderRoot`（首个顶层**元素**，`WeakRef<HTMLElement>`）区分——
+   * 两者不是一回事，`renderRoot` 拿不到 ShadowRoot。
+   */
+  _shadowRoot(): ShadowRoot | undefined {
+    return this.#shadow
   }
   get isMounted() {
     return this.#mounted
@@ -258,6 +297,16 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
 
     this.#onSlotChangeHookBindThis = this.#onSlotChangeHook.bind(this)
 
+    // form-associated：规范要求 attachInternals 只在构造期调用一次；未 opt-in 不调用，
+    // 避免所有组件都被纳入 form.elements / FormData
+    if ((this.constructor as any).formAssociated === true && typeof (this as any).attachInternals === 'function') {
+      try {
+        this.#internals = (this as any).attachInternals()
+      } catch (e) {
+        this.#internals = undefined
+      }
+    }
+
     //init props via constructor
     if (args.length === 1) {
       this.#props = {}
@@ -306,6 +355,11 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
 
     /////////////////////////////////////////////////// 方法装饰器
   }
+  /**
+   * 动态插入一张样式表（实例级，跨实例互不影响）。
+   *
+   * 返回本次真正生效的表；`null` 表示该组件没有 shadow root（无视图组件）。
+   */
   insertStyleSheet(sheet: CssTemplate | CSSStyleSheet): CSSStyleSheet | null {
     if (!this.#shadow) return null
     let cssSheet: CSSStyleSheet
@@ -322,8 +376,8 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
       cssSheet = sheet instanceof CssTemplate ? sheetOfCssTemplate(sheet) : sheet
     }
     if (!cssSheet) return null
-    if (!this.#shadow.adoptedStyleSheets.includes(cssSheet))
-      this.#shadow.adoptedStyleSheets = [...this.#shadow.adoptedStyleSheets, cssSheet]
+    // 统一入口：并入 adoptedStyleSheets（去重 + 追加合并，不覆盖）
+    adoptStyleSheets(this.#shadow, [cssSheet])
 
     return cssSheet;
   }
@@ -361,15 +415,19 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
     //host styles
     let hostCss = CssScopeCacheMap.get(this.constructor)?.get(Csscope.HOST)
     if (hostCss) {
-      let styleRoot = this.#wrapperComponent?.deref()?.shadowRoot ?? this.#parentComponent?.deref()?.shadowRoot as HTMLDocument | ShadowRoot | undefined
-      if (!styleRoot || !styleRoot.contains(this)) {
+      // closed 模式下 `shadowRoot` 为 null：宿主定位必须优先用内部句柄 `_shadowRoot()`
+      const wrapper = this.#wrapperComponent?.deref()
+      const parent = this.#parentComponent?.deref()
+      let styleRoot: Document | ShadowRoot | undefined =
+        wrapper?._shadowRoot()
+        ?? wrapper?.shadowRoot
+        ?? parent?._shadowRoot()
+        ?? parent?.shadowRoot
+        ?? undefined
+      if (!styleRoot || !(styleRoot as Node).contains(this)) {
         styleRoot = this.ownerDocument
       }
-      each(hostCss, cs => {
-        if (!styleRoot.adoptedStyleSheets.includes(cs)) {
-          styleRoot.adoptedStyleSheets = [...styleRoot.adoptedStyleSheets, cs]
-        }
-      })
+      adoptStyleSheets(styleRoot, hostCss)
     }
 
     this.setup();
@@ -387,7 +445,7 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
   }
   #destroyed = false
   #frozen = false
-  //拆解进行中：挡住 beforeDestroyed() 里重入 destroy()（旧实现靠「入口即置 destroyed」达到同样效果）
+  //拆解进行中：挡住 beforeDestroyed() 里重入 destroy()
   #tearingDown = false
 
   /**
@@ -421,15 +479,24 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
       const viewEffects = Array.from(this.#viewEffects)
       this.#viewEffects.clear()
       for (let i = 0; i < viewEffects.length; i++) {
-        viewEffects[i].dispose()
+        try {
+          viewEffects[i].dispose()
+        } catch (err) {
+          showError('view effect dispose', err)
+        }
       }
-      // setup effect（@watch / cssVars）在视图 effect 之后回收
+      // setup effect（@watch / cssVars）在视图 effect 之后回收。
+      // 逐个隔离：单个 effect 的 cleanup 抛错不能让其余 effect 与资源保留订阅
       const setupEffects = this.#setupEffects
       this.#setupEffects = []
       for (let i = 0; i < setupEffects.length; i++) {
         const e = setupEffects[i]
-        e.onDispose = undefined
-        e.dispose()
+        try {
+          e.onDispose = undefined
+          e.dispose()
+        } catch (err) {
+          showError('setup effect dispose', err)
+        }
       }
       releaseResources(this)
       // 挂载前入队、随后在挂载前被销毁：不会再有「挂载时统一 flush」的时机，
@@ -462,7 +529,13 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
           for (let i = 0; i < hostUps.length; i++) {
             const up = hostUps[i]
             if (up.__destroyed) continue
-            up.destroy(pComp)
+            // 与 sub scope 一致：单个更新点销毁抛错不能跳过 shadow 清理、slot 摘除
+            // 与 #slotSync.dispose()（后续都在 finally 之外）
+            try {
+              up.destroy(pComp)
+            } catch (err) {
+              showError('host update point destroy', err)
+            }
             remove(up.parent ? up.parent.children! : pComp.__updateTree, c => c === up)
           }
         }
@@ -494,9 +567,42 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
         this.#slotSync.dispose()
         this.#slotSync = undefined
       }
+
+      // 自建信号释放：`@computed` 的产物是 `signalComputed(fn.bind(this))`，它订阅的上游
+      // （模块级 signal / context provider 持有的 signal）在 links 里**强引用**这个订阅者，
+      // 不摘下来就把整个组件实例（连同已拆的 shadow 树与闭包）钉在长命信号上。
+      // 普通 signal 的 dispose 是 no-op，所以这里可以无差别遍历。
+      // 注意与上面两行的顺序无关：视图 / setup effect 已在 __freeze() 里清过，
+      // 此时再释放 computed 不会打断任何仍在运行的 effect。
+      const bucket = this.__s
+      if (bucket) {
+        for (const k in bucket) {
+          const node = bucket[k] as SignalNode<any> | null | undefined
+          try {
+            node?.dispose?.()
+          } catch (err) {
+            showError('signal dispose', err)
+          }
+        }
+      }
     } finally {
       // 清理链中途抛错（子组件的用户钩子等）也必须把 DOM 与引用落定，
       // 否则元素会留在文档里而 `isDestroyed` 已为 true
+      // 节点 → UpdatePoint 反查表（强 Map）与插槽 effect 表：不定点清空的话，
+      // 外部仍持有已销毁实例时会连带拖住整棵已拆的旧子树
+      const dirMap = (this as any).__dirNodeMap as Map<Node, unknown> | undefined
+      if (dirMap !== undefined) dirMap.clear()
+      if (process.env.DEV) {
+        if (dirMap !== undefined && dirMap.size !== 0) {
+          showWarn(`[compelem] residual __dirNodeMap entries after destroy: ${dirMap.size}`)
+        }
+        const ups = this.__updateTree as any[] | undefined
+        if (ups !== undefined) {
+          const live = ups.filter(up => up && !up.__destroyed).length
+          if (live !== 0) showWarn(`[compelem] residual update points after destroy: ${live}`)
+        }
+      }
+      this.#slotViews = {}
       this.#onSlotChangeHookBindThis = this.__thisRef =
         this.#slotNodes = this.#slotsEl = this.#slotPropsMap = null as any
       if (this.__s?.slots) this.__s.slots = null as any
@@ -516,6 +622,10 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
         this.__updateTree =
         this.#parentComponent =
         this.#wrapperComponent = null as any
+      // internals 绑定在已销毁的元素上，留着只会拖住回收
+      this.#internals = undefined
+      // 提供的上下文随之失效：signal 一清，子组件的注入读到的是 fallback/告警
+      disposeContext(this)
       // 键 strings 是模块级长活对象：不清的话，持有已销毁实例的引用会
       // 让每个动态调用点的 sheet 永不回收
       this.#dynamicSheets = new WeakMap()
@@ -594,11 +704,27 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
       //无视图组件
       this.#renderRoots = []
       this.#renderRoot = undefined
+      // 无视图组件不建 shadow root，`@tag(..., { shadow })` 在这里没有落点。
+      // 静默丢弃最容易让人误以为 delegatesFocus 生效了，DEV 下每个类提示一次。
+      if (process.env.DEV && TagShadowOptionsMap.has(ctor) && !ShadowOptWarned.has(ctor)) {
+        ShadowOptWarned.add(ctor)
+        showWarn(
+          `<${String(this.tagName).toLowerCase()}> has no render() (noView), so its @tag shadow options are ignored — there is no shadow root to configure`,
+        )
+      }
       // noView 同样需要 @watch / cssVars
       this.#mountSetupEffects(ceStatic)
     } else if (ceStatic?.buildTemplate) {
-      this.#shadow = this.attachShadow({ mode: "open" });
-      this.#shadow.adoptedStyleSheets = getBaseSheets(this.constructor);
+      // setup 中途抛错后重试时 root 已经挂上了：再 attach 会 DOMException。
+      // 三级复用：本实例已持有的 root（closed 模式的唯一载体）→ 外部预 attach 的
+      // open root（`element.shadowRoot`，DSD / 逃生口）→ 按 @tag 配置新建。
+      // 注意 closed 下 `this.shadowRoot` 恒为 null，所以 `#shadow` 必须排在前面。
+      const shadowOpts = TagShadowOptionsMap.get(ctor)
+      this.#shadow = this.#shadow
+        ?? this.shadowRoot
+        ?? this.attachShadow(shadowOpts ? { ...shadowOpts, mode: shadowOpts.mode ?? 'open' } : { mode: 'open' });
+      // 追加而非覆盖：预 attach / 重试路径上可能已 adopt 过样式表
+      adoptStyleSheets(this.#shadow, getBaseSheets(this.constructor));
       fragment = buildStaticView(this)
       this.#mountSetupEffects(ceStatic)
       if (fragment && fragment.children.length > 0) {
@@ -635,7 +761,7 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
     // 放在早退之前：destroy() 在 beforeMount 里发生时，早退路径同样不能把条目留成强引用。
     ComponentUninitializedSubComponentPropMap.get(this.wrapperComponent!)?.delete(this)
     if (this.isDestroyed) {
-      console.debug('Component is destroyed before mount', this.tagName)
+      if (process.env.DEV) console.debug('Component is destroyed before mount', this.tagName)
       return
     }
 
@@ -720,7 +846,8 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
               } else {
                 //...
               }
-            } else {
+            } else if (typeof v !== 'function') {
+              // 函数值（图标工厂等）不能落到属性上，否则会把函数源码写进 DOM
               node.setAttribute(k, v)
             }
           })
@@ -747,7 +874,7 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
       const slotKeys = keys<string>(slots)
       for (let i = 0; i < slotKeys.length; i++) {
         const k = slotKeys[i]
-        // 此后只对**内容真的变了**的插槽派发：此前任何一处变动都会全表重铺 props + 全表 slotChange
+        // 非首轮只对**内容真的变了**的插槽派发 props / slotChange，不做全表重铺
         if (!first && changed !== undefined && !changed.has(k)) continue
         const slotEl = this.#slotsEl[k]
         if (slotEl === undefined) continue
@@ -760,12 +887,15 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
     if (!this.__inited) return
     if (Object.is(newValue, oldValue)) return
 
-    if (newValue === 'undefined') {
-      newValue = null
-    }
-
     let propName = camelCaseCached(attributeName)
     let propDef = this.__propDefs?.[propName]
+
+    // 非字符串 prop 收到字面量 "undefined" 视为「无值」。
+    // String prop（含 `[String, Number]` 这类联合）保留原文——字符串字段必须能
+    // 持有任意文本（含 "undefined"）。
+    if (newValue === 'undefined' && !hasStringType(propDef?.type)) {
+      newValue = null
+    }
 
     if (propDef && isBooleanProp(propDef.type)) {
       let v = isNull(newValue) ? false : getBooleanValue(newValue)
@@ -790,6 +920,19 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
    *   effect 可跑，也就没有「更新完」可言。
    */
   afterUpdate(): void { }
+
+  //////////////////////////////////// 表单关联（`static formAssociated = true` 才会被浏览器调用）
+  /**
+   * 元素与表单的关联/解除关联。标准回调，默认空实现，按需覆盖。
+   * 未声明 `formAssociated` 的组件不会被调用（也不会出现在 `form.elements` / `FormData`）。
+   */
+  formAssociatedCallback(_form: HTMLFormElement | null): void { }
+  /** 祖先 `<fieldset disabled>` 切换时触发；`internals.setFormValue()` 的值由业务决定 */
+  formDisabledCallback(_disabled: boolean): void { }
+  /** `form.reset()` 时触发，通常在这里把内部状态复位 */
+  formResetCallback(): void { }
+  /** 浏览器恢复表单状态（前进/后退、自动填充）时触发 */
+  formStateRestoreCallback(_state: any, _mode: 'restore' | 'autocomplete'): void { }
 
   /**
    * 收编「子类以**裸类字段**覆盖继承自父类的 prop 默认值」——受支持的写法
@@ -951,18 +1094,19 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
   }
 
   #initStates() {
-    let stateDefs = this.__stateDefs
-    if (stateDefs)
-      each<StateDefInternal, string>(stateDefs, (_def, key) => {
-        let stateDef = stateDefs[key] as StateDefInternal
-        const sig = this.__s[key]
-        if (stateDef && stateDef.prop) {
-          // peek()：setup 可能跑在父组件的 effect 里，`.value` 会把依赖挂到父身上
-          const src = this.__s[stateDef.prop]
-          const val = cloneDeep(src !== undefined ? src.peek() : undefined)
-          if (sig !== undefined) sig.value = val
-        }
-      })
+    // `@state page = this.pageSize` 的播种：编译器把源 prop 名写进
+    // `__ce_static__.states[<name>].prop`，此处按 props 落定后的值深拷贝回灌。
+    // 初始化语句之前必须执行，否则播种结果会是 undefined。
+    const stateDefs = this.__stateDefs as Record<string, StateOption & { prop?: string }> | undefined
+    if (!stateDefs) return
+    each<StateOption & { prop?: string }, string>(stateDefs, (stateDef, key) => {
+      if (!stateDef?.prop) return
+      const sig = this.__s[key]
+      if (!sig) return
+      // peek()：setup 可能跑在父组件的 effect 里，`.value` 会把依赖挂到父身上
+      const src = this.__s[stateDef.prop]
+      sig.value = cloneDeep(src !== undefined ? src.peek() : undefined)
+    })
   }
   updateProps(props: Record<string, any>, force = false) {
     let propDefs = this.__propDefs
@@ -976,7 +1120,7 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
         const ck = camelCaseCached(k)
         if (this.__s[ck]) {
           this.__s[ck].value = props[k]
-            // 记下 setup 前写过信号的 key：#initProps 不再把它当类字段默认值登记
+            // 记下 setup 前写过信号的 key：#initProps 不把它当类字段默认值登记
             ; (this.#preSetProps ??= new Set<string>()).add(ck)
         }
       }
@@ -1071,6 +1215,8 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
     } else {
       //update nodes
       let els = slotEl.assignedElements({ flatten: true })
+      // 函数值（图标工厂等）不能落到属性上，否则会把函数源码写进 DOM
+      if (typeof value === 'function') return
       for (let i = 0; i < els.length; i++) {
         const el = els[i];
         el.setAttribute(propName!, value + '')
@@ -1084,6 +1230,17 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
    */
   _ceWalkSplit(f: Node, nodes: Node[], plan: TextSplitPlan): void {
     walkSplitText(f, nodes, plan)
+  }
+
+  /**
+   * 编译器产物 `buildTemplate()` 的 innerHTML 写入入口。
+   *
+   * 产物不再直接写 `template.innerHTML`，统一经这里过 Trusted Types 策略：
+   * `require-trusted-types-for 'script'` 下直接赋字符串会被浏览器拒绝。
+   * 与 `_ceWalkSplit` 一样，签名即编译器/运行时之间的契约。
+   */
+  _ceSetHTML(el: Element, html: string): void {
+    setHTML(el, html)
   }
 
   #updateSlotsAry() {
@@ -1222,7 +1379,7 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
           const oldNodes = this.#slotNodes?.[name]
           const hasOld = oldNodes !== undefined && oldNodes.length > 0
 
-          // 同步路径（未配置过渡 / 组件正在销毁 / 没有旧内容）与旧实现逐字等价：
+          // 同步路径（未配置过渡 / 组件正在销毁 / 没有旧内容）：
           // 节点摘除由紧随其后的 #swapSlotNodes 负责
           const teardown = (removeNodes: boolean) => {
             if (ups !== undefined) {
@@ -1257,6 +1414,8 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
           }
           for (let i = 0; i < oldNodes!.length; i++) freezeSubComponents(oldNodes![i])
           stripViewKeyMarkers(oldNodes!)
+          // 同 commitRemove：入场中换内容时先取消入场，避免两段 job 共用元素级状态
+          cancelEnter(oldNodes!)
           const leavingSet = this.#leavingNodes ?? (this.#leavingNodes = new WeakSet())
           for (let i = 0; i < oldNodes!.length; i++) leavingSet.add(oldNodes![i])
           runLeave(oldNodes!, spec, () => {
@@ -1268,7 +1427,12 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
         // 先摘本代 upAry（buildSubTemplateView 挂在首个产出节点的 __ceUpAry 上），
         // 再滤注释节点 —— 顺序反了会把载体节点一起滤掉
         prevUpAry = (nodes[0] as any)?.__ceUpAry as UpdatePoint[] | undefined
+        // 摘走即清：节点被外部持有时不能继续拖住这一代（已销毁的）更新点树
+        if (nodes[0] !== undefined) (nodes[0] as any).__ceUpAry = undefined
         this.#swapSlotNodes(name, reject(nodes, (n: Node) => n.nodeType === Node.COMMENT_NODE), spec)
+        // 节点已 append 进渲染树：立即 flush 本代绑定（buildSubTemplateView 里已寄存），
+        // 不必等到微任务；事件因此从第一次派发起就走 shadowRoot 委托
+        bindEvents(owner)
       }, NO_CHILD_EFFECT)
       this._regViewEffect(eff)
       this.#slotViews[name] = eff
@@ -1324,7 +1488,10 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
       }
       return []
     }
-    return buildSubTemplateView(owner, tmplFn, ...args)
+    const nodes = buildSubTemplateView(owner, tmplFn, ...args)
+    // 外部拿到的节点不应长期钉住内部更新点树（插槽路径在 #updateSlot 里摘走）
+    if (nodes[0] !== undefined) (nodes[0] as any).__ceUpAry = undefined
+    return nodes
   }
 
   #attrChanged(name: string, _oldValue: string | null, newValue: string | null) {
@@ -1340,6 +1507,35 @@ export class CompElem<T = HTMLElement> extends HTMLElement implements IComponent
   }
 
   ////////////////////----------------------------/////////////// APIs
+  /**
+   * 向子孙组件提供上下文值（provide/inject 的提供端）。
+   *
+   * 值存在 signal 里，重复 `provide` 同一个 key 即**更新**，消费者（读 `ref.value` 的 effect）
+   * 会重新渲染。查找沿 `wrapperComponent ?? parentComponent` 上溯，渲染 owner 优先。
+   *
+   * 时机：必须早于子孙第一次读取——写在构造器 / `propsReady` / `beforeMount` 都行，
+   * 写到 `mounted()` 就太晚了（子组件在父组件 setup 期间已挂载）。
+   *
+   * ```ts
+   * const THEME_KEY = createContextKey('theme')
+   * @prop({ type: String }) theme = 'light'
+   * propsReady() { this.provide(THEME_KEY, this.theme) }        // 首帧快照
+   * @watch('theme') onTheme(v: string) { this.provide(THEME_KEY, v) }   // 后续更新
+   * ```
+   */
+  provide<T>(key: ContextKey, value: T): void {
+    provideContext(this, key, value)
+  }
+  /**
+   * 取祖先提供的上下文值（provide/inject 的消费端）。
+   *
+   * 返回**惰性 + 响应式**的只读引用：字段初始化器里调用是安全的（此时父链还没建立），
+   * 真正解析推迟到第一次读 `.value`（render / mounted / 事件回调）。
+   * 没有 provider 时返回 `fallback`；连 fallback 都没给则 DEV 告警一次并返回 `undefined`。
+   */
+  inject<T>(key: ContextKey, fallback?: T): ContextRef<T> {
+    return createInjection<T>(this as any, key, fallback, arguments.length > 1)
+  }
   /**
    * 发出组件事件
    * @param evName 事件名称

@@ -1,4 +1,4 @@
-﻿import { CompElem } from "../CompElem";
+import { CompElem } from "../CompElem";
 import { directive } from "../directive/index";
 import { resolveSubTemplateMeta } from "../render/render";
 import { DirectiveUpdateTag, EnterPointType, StructureTransitionOptions, TplFn } from "../types";
@@ -10,7 +10,7 @@ const TmplMap = new WeakMap()
  * @param tmpl 模板
  * @param options 过渡选项；`leave` 非空时删除走离场动画
  */
-export const ifTrue = directive(function IfTrue(condition: boolean, tplFn: TplFn, options?: StructureTransitionOptions) {
+export const ifTrue = /*#__PURE__*/ directive(function IfTrue(condition: boolean, tplFn: TplFn, options?: StructureTransitionOptions) {
   const executor = (pointNode: Node, newArgs: any[], oldArgs: any[] | undefined, { renderComponent }: { renderComponent: CompElem }): [DirectiveUpdateTag, ...any[]] | void => {
     const condi = newArgs[0]
     const render = newArgs[1]

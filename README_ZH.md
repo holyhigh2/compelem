@@ -81,9 +81,69 @@ export class XFoo extends CompElem { ... }
 
 > 漏掉这一步，页面上所有组件都是**未升级的空壳**：DOM 里有元素，但无行为、无内容。
 
+### 3.1 Shadow DOM 配置
+
+`@tag` 的第二参也可以传对象，把 `attachShadow()` 的选项透传下去：
+
+```ts
+@tag('x-focus', {
+  immediate: true,
+  shadow: { delegatesFocus: true }        // 点宿主把焦点交给内部第一个可聚焦元素
+})
+export class XFocus extends CompElem { ... }
+
+@tag('x-secret', { shadow: { mode: 'closed' } })   // 外部拿不到 shadowRoot，框架内部照常工作
+@tag('x-card',   { shadow: { serializable: true, clonable: true } })  // DSD 序列化 / 克隆前提
+```
+
+- `mode` 可省略，缺省 `'open'`
+- `closed`：`element.shadowRoot` 恒为 `null`（这是 closed 的定义），但渲染、事件委托、`@query`、插槽、样式注入全部照常——框架内部自己持有 root（内部句柄 `_shadowRoot()`，非公开 API；`renderRoot` 是首个顶层元素，不是 ShadowRoot）
+- `delegatesFocus` / `slotAssignment` / `serializable` / `clonable` 与平台语义一致
+- `slotAssignment: 'manual'` **与函数型插槽互斥**：manual 下浏览器不自动分配，框架没有 `slot.assign()` 调用点
+- **无视图组件（不定义 `render()` 或返回 `null`）没有 shadow root**，`shadow` 选项在那里没有落点、会被忽略（DEV 下每个类提示一次）。注意「无视图」不等于「渲染到 light DOM」——它只是不产生视图
+- 没有配置项时行为与旧版完全一致（`{ mode: 'open' }`）
+
+### 3.2 浏览器兼容与 CSP
+
+- 样式注入依赖 constructable stylesheets（`adoptedStyleSheets`：多实例共享一张表、不产生 `<style>` 节点）。支持范围按该特性划：Chrome 73+ / Safari 16.4+ / Firefox 101+。**不支持时直接失败**（`new CSSStyleSheet()` 抛 `Illegal constructor`），框架不做 `<style>` 回退——需要覆盖更老的环境请自行引入 polyfill
+- 启用 `require-trusted-types-for 'script'` 的站点：请同时放行策略名 `compelem`，例如 `Content-Security-Policy: require-trusted-types-for 'script'; trusted-types compelem`。框架所有 `innerHTML` 写入（含编译产物的首屏建树）都经这一个策略；未放行时浏览器会拒绝写入，控制台会有一条带改法的告警
+
 ### 4. myfx
 
-`myfx` 是 **peerDependency**（构建时作为 external 处理，不打进 compelem 产物）。宿主工程需自行安装 `myfx ^2.0.0-beta.4`（即 2.x；`@compelem/compiler` 同样以 peerDependency 方式依赖它）。
+`myfx` 是 **peerDependency**（构建时作为 external 处理，不打进 compelem 产物）。宿主工程需自行安装 `myfx ^2.0.0`（即 2.x；`@compelem/compiler` 同样以 peerDependency 方式依赖它）。
+
+### 5. 单实例契约
+
+compelem 的调度器与模块级注册表是**单实例**的。宿主里若出现两份 compelem（重复依赖、多版本共存），会形成两个调度岛：`batch`、事件委托与组件注册互不相通。运行时会检测并在控制台告警一次，请用打包器去重：
+
+```ts
+// vite.config.ts
+export default defineConfig({
+  resolve: { dedupe: ['compelem', 'myfx'] },
+})
+```
+
+```jsonc
+// package.json（pnpm）
+"pnpm": { "overrides": { "compelem": "^0.30.0" } }
+```
+
+### 6. 按需引入（子路径导出）
+
+只使用信号 / 资源等原语、或在非组件场景复用时，可从子路径引入，避免拖入整包：
+
+```ts
+import { batch, computed, signal } from 'compelem/signal'
+import { createResource } from 'compelem/resource'
+```
+
+可用子路径：`compelem/signal`、`compelem/resource`。过渡与事件能力仍从根入口 `compelem` 引入；组件、装饰器与 `defineComponents` 同样从根入口引入。
+
+### 7. 已知限制
+
+- **无 SSR / hydration**：组件在客户端首帧前保持空白。（`serializable` / `clonable` 已可配置，是后续 DSD 的前提，但目前只提供平台能力、不含运行时 hydration 流程）
+- **必须有编译步骤**：运行时模板解析已移除，视图唯一来源是编译器产物。
+- **压缩需保留类名**：`<PascalCase>` 标签靠类名反查，类名被 mangle 后请改用 kebab-case 标签，或依赖编译器的静态转换（`keepNames: true`）。
 
 ## 快速开始
 
@@ -457,7 +517,7 @@ export class PageTest extends CompElem {
   - nextTick(cbk: () => void) 下一帧执行函数
   - forceUpdate() 强制重跑本组件全部视图 effect（不触发 `@watch` / `cssVars`）
   - updateProps(props: Record<string, any>, force?: boolean) 批量更新属性（触发 `@watch`）
-  - insertStyleSheet(sheet: CssTemplate | CSSStyleSheet): CSSStyleSheet 向组件ShadowDOM插入样式表，仅影响组件实例
+  - insertStyleSheet(sheet: CssTemplate | CSSStyleSheet): CSSStyleSheet | null 向组件ShadowDOM插入样式表，仅影响组件实例（返回实际生效的表；`null` 表示该组件没有 shadow root）
   - getSubViewNodes(tmplFn: TplFn, ...args: any[]): Node[] 把已编译的子模板回调渲染成节点（回调须经 `slot()` 登记 provenance）
   - destroy() 销毁组件
 

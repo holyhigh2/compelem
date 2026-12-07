@@ -45,6 +45,11 @@ export type CompiledStatic = {
     props?: Record<string, PropOption>,
     // state 定义集合（同上，合并语义）
     states?: Record<string, StateOption>,
+    /**
+     * `@resource` 产物：资源名 → 纯数据选项表。
+     * 访问器由 `CompElem` 按此表在实例上安装（`CompElem.ts:318`）。
+     */
+    resources?: Record<string, any>,
     // computed 定义集合
     computedGetters?: Record<string, Getter>,
     /**
@@ -96,7 +101,7 @@ export type TransitionSpec = string | {
 
 /**
  * 列表重排（FLIP）动画声明：字符串表示启用默认 200ms 位移，对象可调时长/缓动。
- * 字符串不再对应预设名（位移量由前后 rect 决定，类名不作为契约）。
+ * 位移量由前后 rect 决定，类名不作为契约。
  */
 export type MoveSpec = string | {
     /** 毫秒，默认 200 */
@@ -110,7 +115,7 @@ export type MoveSpec = string | {
  *
  * `leave` 存在时，被删除的子视图先冻结再跑离场动画，结束后才真正摘除；
  * `enter` 存在时，新增的子视图从 `-enter-from` 起步再过渡到终态；
- * 都不传则维持原来的同步行为（零开销）。
+ * 都不传则同步执行（零开销）。
  */
 export type StructureTransitionOptions = {
     /** 离场预设名（如 `'fade'`）或其规整对象 */
@@ -169,9 +174,13 @@ export type StateOption = {
     hasChanged?: (newValue: any, oldValue: any, changeChain: string[], subNewValue: any, subOldValue: any) => boolean
 };
 
-export type StateDefInternal = StateOption & {
-    prop?: string,
-};
+/**
+ * 运行时看到的 state 定义表条目。
+ *
+ * 播种使用初始化器 `@state page = this.pageSize`，在 props 落定之后执行。
+ * `{ prop: 'x' }` 声明式播种在编译期报 `E-STATE-ARG`。
+ */
+export type StateDefInternal = StateOption;
 
 
 /**
@@ -250,3 +259,20 @@ export type DefaultProps = Partial<{
 
 export type StyleValueObjectType = { value: number | string, important?: boolean }
 export type StyleValueType = string | number | StyleValueObjectType
+
+/**
+ * `attachShadow()` 的选项（`@tag(name, { shadow })` 用）。
+ *
+ * 与 `ShadowRootInit` 的两点差异：
+ * - `mode` 可省略，缺省 `'open'`
+ * - 补上 `serializable` / `clonable`（Declarative Shadow DOM 的序列化开关）——
+ *   TS 的 lib.dom 落后于浏览器，尚未声明这两个字段，不给声明的话
+ *   用户只能 `as any` 绕过去
+ */
+export interface ShadowInit extends Omit<ShadowRootInit, 'mode'> {
+    mode?: ShadowRootMode
+    /** 允许 `getHTML({ serializableShadowRoots: true })` 序列化本 shadow root */
+    serializable?: boolean
+    /** 允许 `cloneNode()` 连同 shadow 内容一起克隆 */
+    clonable?: boolean
+}

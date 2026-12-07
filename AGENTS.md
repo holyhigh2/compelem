@@ -1,16 +1,20 @@
 # compelem — AI 速查手册
 
-> 本文件面向 AI 编码助手。内容依据 `src/` 源码逐条核实（对应 **v0.30.0-beta.14** working tree），**读取本文件即可获得完整公开 API，无需扫描包源码**。
+> 本文件面向 AI 编码助手。内容依据 `src/` 源码逐条核实（对应 **v0.30.0-beta.17** working tree），**读取本文件即可获得完整公开 API，无需扫描包源码**。
 > 信息不足时按文末「深入阅读」指引查阅，不要盲目 grep 整个包。
 
 ## 概览
 
-- **compelem** v0.30.0-beta.14（MIT，作者 holyhigh2）：现代化、响应式、轻量的 WebComponent 开发库，基于 Class + 装饰器构建。
-- TypeScript 编写；发布入口由 `package.json` `exports` 条件映射：`development` → `dist-dev/`，`production`/默认 → `dist/index.esm.js` / `index.cjs.js`，类型 `dist/index.d.ts`。**`myfx` 是 peerDependency（`^2.0.0`），构建时作 external 处理、不打包进产物**——宿主工程必须自装，切勿假设 compelem 已内联它。配套编译插件 `@compelem/compiler` 同样把 `myfx` 声明为 peerDependency（源码 `codegen/template-dom.ts`、`codegen/attr-name.ts` 直接 `from 'myfx'` 导入），宿主工程也需自装。
-- 使用前提：TypeScript 需开启 `experimentalDecorators: true`；**必须挂载编译插件 `@compelem/compiler`（`compelemCompiler()` Vite 插件，仓库 `F:\github\compelem-compiler`）**——装饰器语义全部由编译期前移，运行时装饰器是 no-op 存根，约定违规仅由编译期报错。
-- 本仓库脚本：`npm run build`（= `build:prod` 压缩 + `build:dev` 未压缩，产物 `dist/` 与 `dist-dev/`）· `npm run typecheck`（tsc --noEmit）。`npm pack` / `npm publish` 前由 `prepack` 自动跑 `typecheck + build`——`dist*` 被 gitignore，不重建就可能把旧产物发出去。**本仓库不依赖 `@compelem/compiler`，也没有 dev 页/探针页**——`dev/` 与 Vite 调试配置已外移到兄弟仓库 `F:\github\compelem-harness`（private 项目：`npm run dev` 起 :8818，`compelem` 与 `compelem/src` 两个说明符都精确别名指向 `../compelem/src/index.ts`——同一文件保证单运行期实例；`npm run dev:dist` 起 :8819，同一批页面与探针脚本，但两个别名都改指 `../compelem/dist/index.esm.js`，用于验证发布物。**必须锁步本地**：占位符等编译契约在发布版与 working tree 间不兼容，裸 `compelem` 落回 node_modules 旧发布版会静默失效）。⚠️ `npm run lint` 的 eslint 配置是旧格式（会报 config migration 错误），不要依赖。⚠️ 宿主若挂了删除保护（如 WorkBuddy 的 safe-delete shim），`emptyOutDir` 批量清理 `dist` 会失败且**可能只删掉一半产物**；此时先 `cp -r dist ../dist-snapshot` 留快照，再用 `npx vite build --mode production --emptyOutDir false` 覆盖重建（`dist*` 被 gitignore，没有第二份拷贝）。
-- 构建产物差异：prod 出 `index.esm.js` + `index.cjs.js`（terser 压缩、drop `debug/info/log`）；dev 额外产出 UMD `compelem.umd.js`（挂 `window.compelem`，myfx 全局名 `myff`）。
-- 验证手段：headless Chrome + CDP 探针，脚本在 harness（`compelem-harness/dev/_round4_probe.mjs`、`_slot_probe.mjs`，可复用于任意探针页 URL）。**过渡的全部场景有现成演示页**：`F:\github\compelem-harness\dev\transition.html`（源码 `transition-demo.ts`，探针 `_transition_probe.mjs`），走 `compelem/src` 精确别名直连本地源码、不必先 build。改过本库或编译器 dist 后，先在 harness 里 `rm -rf node_modules/.vite` 再起服务，避免依赖重新优化的瞬时假失败。仓库根的 `test/` 是空目录。
+- **compelem** v0.30.0-beta.17（MIT，作者 holyhigh2）：现代化、响应式、轻量的 WebComponent 开发库，基于 Class + 装饰器构建。
+- TypeScript 编写；发布入口由 `package.json` `exports` 条件映射：`development` → `dist-dev/`，`production`/默认 → `dist/index.esm.js`，类型 `dist/index.d.ts`。产物 **ESM-only**（无 `main`、无 `require` 条件）：浏览器只认 ESM/UMD，Node 侧不再提供 CJS 入口。**`myfx` 是 peerDependency（`^2.0.0`），构建时作 external 处理、不打包进产物**——宿主工程必须自装，切勿假设 compelem 已内联它。配套编译插件 `@compelem/compiler` 同样把 `myfx` 声明为 peerDependency（源码 `codegen/template-dom.ts`、`codegen/attr-name.ts` 直接 `from 'myfx'` 导入），宿主工程也需自装。
+- 使用前提：TypeScript 需开启 `experimentalDecorators: true`；**必须挂载编译插件 `@compelem/compiler`（`compelemCompiler()` Vite 插件，仓库 `F:\github\compelem-compiler`）**——`prop/state/computed/watch/emits/resource/debounced/throttled/onced` 的语义全部由编译期前移，运行时是 no-op 存根，约定违规仅由编译期报错；`tag/csscope/event/query` 的运行时实现是真身（见下文「装饰器」节）。
+- 本仓库脚本：`npm run build`（= `build:prod` 压缩 + `build:dev` 未压缩，产物 `dist/` 与 `dist-dev/`）· `npm run typecheck`（tsc --noEmit）· `npm test`（vitest + happy-dom，跑 `test/**/*.test.ts`，零网络零浏览器；**含 `test/dist-artifact.test.ts`，故要求 `dist/` 已构建——缺产物是有意的失败断言**）· `npm run test:unit`（同上但排除 `dist-artifact`，是未 build 时唯一能跑的单测）· `npm run test:web`（Playwright + 本机 Chrome，跑 `test/browser/**/*.spec.ts`，真浏览器里的组件级用例）· `npm run verify`（= `typecheck → build → test → test:web`；**build 必须排在 test 之前**，产物断言依赖 `dist/`）· `npm run check:pkg`（`publint && attw && size-limit`，都在已构建的产物上跑）· `npm run dev:pages`（起 web test 的 :8817 dev server 并打开人工看板 `/pages/playground.html`；其他页面把 URL 换掉即可，`strictPort` 下端口被占会直接退出）。`npm pack` / `npm publish` 前由 `prepack` 自动跑 `typecheck + build + test`——**不含 `test:web`**（它按相对路径依赖兄弟仓 `compelem-compiler/dist`，发布机上不保证存在）；`dist*` 被 gitignore，不重建就可能把旧产物发出去。**仓库本身不装 `@compelem/compiler`**（它只是宿主侧 peer）——只有 web test 的 Vite 配置按**相对路径**引用兄弟仓库 `../compelem-compiler/dist/index.js`（需先在其内 build），不进依赖表。`dev/` demo 页已外移到 `F:\github\compelem-harness`（private 项目：`npm run dev` 起 :8818，`compelem` 与 `compelem/src` 两个说明符都精确别名指向 `../compelem/src/index.ts`——同一文件保证单运行期实例；`npm run dev:dist` 起 :8819，同一批页面，但两个别名都改指 `../compelem/dist/index.esm.js`，用于验证发布物。**必须锁步本地**：占位符等编译契约在发布版与 working tree 间不兼容，裸 `compelem` 落回 node_modules 旧发布版会静默失效）。⚠️ 仓库**当前没有 lint 门禁**：eslint 配置仍是 v9 之前的旧格式（`npm run lint` 会报 config migration 错误，该脚本已移除），静态把关只有 `typecheck`。⚠️ 宿主若挂了删除保护（如 WorkBuddy 的 safe-delete shim），`emptyOutDir` 批量清理 `dist` 会失败且**可能只删掉一半产物**；此时先 `cp -r dist ../dist-snapshot` 留快照，再用 `npx vite build --mode production --emptyOutDir false` 覆盖重建（`dist*` 被 gitignore，没有第二份拷贝）。
+- 构建产物差异：prod 出 `index.esm.js`（terser 压缩、drop `debug/info/log`）；dev 额外产出 UMD `compelem.umd.js`（挂 `window.compelem`，myfx 全局名 `myff`）。两者都不再产出 CJS。
+- 包元数据与 DCE：`"sideEffects": false`——整包可按需 tree-shake。`installCompElemDevtools()` 只在 `process.env.DEV` 分支内调用，prod 分支只留一行握手 `__COMPELEM_ECOSYSTEM__.core = { version: CORE_META_VERSION }`，devtools 模块整体可被摇掉（`data-compelem` / `DEVTOOLS_NO_HINT` / `computedKeys` / `stampPage` 在 prod 产物中零命中）。**注意** `CORE_META_VERSION` 在 `constants.ts`，devtools 与 `index.ts` 握手都读它，改版本号只改这一处。
+- tree-shaking 的两条硬约束（**新增模块级代码时必须遵守**）：①**不准有模块顶层副作用**——`document.addEventListener`、`new ResizeObserver()`、`document.createElement()` 这类调用要收进惰性初始化函数（现有实现：`events/extends.ts` 的 `ensureOutsideListeners` / `getResizeObserver`、`directives/Html.ts` 的 `compiler ??= …`）；②**顶层工厂调用要挂 `/*#__PURE__*/`**——11 个内置指令的 `directive(...)`、`TRANSITION_CSS = /*#__PURE__*/ css\`…\`` 都靠它才可摇除。`test/treeshake.test.ts` 用 vite 打一个 `import { signal }` 的最小入口守着这两条（阈值 25 KB，实测约 4 KB）。
+- 消费者侧实测形态与数字（2026-12-07 复核，vite 8 + oxc minify，`myfx` external）：产物**不是单文件 bundle**——根入口 + `chunks/esm/` 共享 chunk + 两个子路径导出（`compelem/signal|resource`）。两条子路径链 gzip 实测：signal 2674 B / resource 3199 B（真解耦，链只含 signal chunk）。根入口全量命名空间导入 = 83423 B / 29196 B gz。`test/dist-artifact.test.ts` 用「两条子路径链的 gz 预算 + 根入口 90 KB raw 阈值」守着退化；预算 = 上文全链实测 + 约 10%，chunk 切分演进后应下调预算到新实测值。过渡与事件能力从根入口引入。
+- 单实例契约：全局调度器与模块级注册表按**模块实例**存在，宿主出现两份 compelem = 两个调度岛（batch/事件委托/组件注册互不相通）。`src/runtime-identity.ts` 的 `registerRuntime()` 用 `Symbol.for('compelem.runtime.token')` 检出第二份并告警一次；token 字符串在 dist/dist-dev/UMD 产物中必须保留（`dist-artifact.test.ts` 断言）。浏览器侧 `test/browser/dual-runtime.spec.ts` 守双副本检测：`runtime-identity.ts` 以 `?dup=1/2` 加载为两个真实模块实例，断言恰好一条告警与 `duplicates===1`。
+- 验证手段：分两层。①仓库内 `npm test`（vitest + happy-dom，只覆盖**不依赖编译器**的纯逻辑：样式/class 解析、`t2s`、信号调度与 `batch`、provide/inject 解析、FACE、`@resource` 生命周期、`@state` 播种、运行时单实例登记、tree-shaking、`dist` 产物断言）；②仓库内 `npm run test:web`（Playwright + 本机 Chrome，用例在 `test/browser/*.spec.ts`，页面在 `test/browser/pages/*.html|ts`，宿主 `test/browser/vite.config.mts` 把 `compelem` / `compelem/src` 精确别名到本仓库 `src/index.ts` 并挂编译插件）。web test 覆盖**必须真浏览器**的组件级行为：`context.spec.ts` 守 provide/inject 的插槽 owner 语义与响应式更新，`events.spec.ts` 守「一次事件一轮 flush」与多根委托（委托用 CDP `DOMDebugger.getEventListeners` 验证监听挂在 shadowRoot 而非按钮上），`fnattr.spec.ts` 守函数值不落 DOM 的四条通道，`stale.spec.ts` / `upv.spec.ts` 守跨层子模板的数据刷新，`transition.spec.ts` 守过渡契约（enter/leave 类、`data-ce-leaving` 占位、`getAnimations` 真的有动画、`delay` 内联与还原、`--ce-i` 批内下标、show 的 display 时序、函数型插槽换内容、`data-ce-vt` 标记、`prefers-reduced-motion` 同步降级），`freeze.spec.ts` 守离场子树冻结 / 批次隔离 / 慢帧双 rAF / sheet 缓存复用，`teardown.spec.ts` 守 forEach/html/结构指令删除子树后子组件与更新点表不残留、组件销毁时释放自身 computed（上游信号不再触发重算），`slot.spec.ts` 守函数型插槽的 `assignedNodes` 分发与钩子登记，`diff.spec.ts` 守 keyed diff 的中段存活顺序 / 离场项原位 / 终态无残留 / 新增 + 重排的落位顺序，`directives.spec.ts` 守结构指令「初值 `undefined` → 首个真值」的往返与 `styles` 的数值 `0`，`leave.spec.ts` 守删头部时离场节点停在原位与两批离场并存，`flip.spec.ts` 守 FLIP 移动（逐帧 top 不跳变、往返回到同一 top），`iter.spec.ts` 守多次迭代动画的时长结算与 View Transition 接管/清理，`stagger.spec.ts` 守 `--ce-i` 阶梯延迟与落定后清理，`resource.spec.ts` 守「source 变空时 load() 不挂到在飞请求」，`resource-view.spec.ts` 守 `@resource` 的视图语义（状态机 idle→loading→ok→refreshing 保旧值→error 保旧数据、超时错误是 `RESOURCE_TIMEOUT` symbol、换参 abort 旧请求且不闪 error、连续换参的迟到响应被丢弃、空结果落定为 ok、销毁后资源回 idle、async loader 只把 await 之前同步段的读取算依赖），`resource-inherit.spec.ts` 守 `@resource` 声明在基类时两种实例化顺序都拿得到访问器、以及资源名撞 DOM 内建属性（`title`）时跳过安装并告警一次，`css.spec.ts` 守 insertStyleSheet 实例隔离 / 同调用点去重 / 静态共享 / devtools 声明查询 / 销毁后清理，`css-entry.spec.ts` 守 css 入参只认 CssTemplate 与 CSSStyleSheet、`trusted-types-csp.spec.ts` 守强制 TT 下「未放行 `compelem` 则首屏建树抛 TypeError、放行后正常」（三个 iframe 各带不同 `<meta>` CSP，页面 `pages/tt-demo.html` 可直接打开看对比）、`playground.spec.ts` 是**人工看板** `pages/playground.html` 的冒烟用例（看板只摆「断言看不见」的现役对比：离场占位脱流前后、FLIP 补位与交叉、`show` 的 display 时序、插槽样式作用域、closed + delegatesFocus、`ifElse` 换分支的并排横跳、函数型插槽换内容的高度塌陷、`emit-native` 的 bubbles/composed 边界、`@resource` refreshing 保旧值、`--ce-i` 阶梯；spec 只守探针读数与框架行为一致 + 零报错，防止看板腐烂）、`registry.spec.ts` 守注册表无原型（`constructor` / `toString` / `__proto__` 不被当成组件）与 `@csscope` 求值时 `this` 绑定到类，`round4.spec.ts` 守插槽换内容销毁旧子树、mutate 槽路由、组件默认 props、空属性转换、setup 抛错重试、首屏 slotChange、混合模板拆分、watch source 实参，`props.spec.ts` 守 prop 继承与 `attribute:false` 初值、`model` 三路分派（父端流入 / 无人接本地兜底 / 接了不回写）、`@query` 家族、skipInjection 子类、连续两层无自有 prop、`bind()` 查表、兄弟类 type 推断隔离、跨文件基类与 mixin、`observedAttributes`，`model-watch.spec.ts` 守 radio 组与 checkbox 的 model 往返、`@watch` 的 immediate / once / deep（deep 只对引用变化做 JSON 比较，就地改嵌套字段不触发）与子类继承。编译器侧的约定检查（过渡选项告警码、保留成员名、`when` 第三参、splitPlan 切片、模板守卫与 `E-MUTATE-MODIFIER` / `W-PROP-CUSTOM-CTOR`、`@resource` 产物与 `E-RESOURCE` 全谱）在 `F:\github\compelem-compiler` 的 `test/*.test.mjs`（`npm test` = `node --test`，不需要 vite/浏览器，`splitplan.test.mjs` 直接 import `src/utils/entities.ts` 依赖 Node 的类型擦除）。改动 `src/` 或编译器 dist 后需重启该 dev server（Vite 会缓存依赖预构建）。**过渡演示页仍在 harness**：`F:\github\compelem-harness\dev\transition.html`（源码 `transition-demo.ts`），走 `compelem/src` 精确别名直连本地源码、不必先 build；改过本库或编译器 dist 后，先在 harness 里 `rm -rf node_modules/.vite` 再起服务，避免依赖重新优化的瞬时假失败。
 - 类型权威以 `src/index.ts`、`src/types.ts` 和本文件为准；`dist/*.d.ts` 仅作参考。
 
 ## 心智模型
@@ -41,18 +45,20 @@ render(): Template | null {
 
 其他：`key=${id}` 用于 `forEach` 项；`ref="${refObj}"` 配合 `createRef`（用于 DOM 被移出仍需访问的场景）。
 
-## 装饰器（全部从包根导出，运行时均为 no-op 存根，语义由编译器前移）
+## 装饰器（全部从包根导出）
+
+`@prop` / `@state` / `@computed` / `@watch` / `@emits` / `@resource` / `@debounced` / `@throttled` / `@onced` 在运行时是 no-op 存根，语义全部由编译器前移。**例外**：`@tag`、`@csscope`、`@event`、`@query` / `@queryAll` 的运行时实现是真身——`@tag` 往 `DefinitionTagMap` / `DefinitionComponentMap` 登记（表为 `Object.create(null)`），`{ shadow }` 选项另登记进 `TagShadowOptionsMap`，`@csscope` 真的求值静态 getter 并把表塞进 `CssScopeCacheMap` / `CssScopeGetterMap`（求值时 `this` 绑定到类本身），`@event` 登记进事件表。
 
 | 装饰器 | 签名 | 说明 |
 |---|---|---|
-| `@tag` | `(name: string, immediate = false)` | 注册组件标签名；`immediate=true` 立即 `customElements.define`，否则等 `defineComponents()` |
+| `@tag` | `(name: string, immediate?: boolean \| TagOptions)` | 注册组件标签名；`immediate=true`（或 `{immediate:true}`）立即 `customElements.define`，否则等 `defineComponents()`。`TagOptions.shadow` 传 `ShadowInit`（`mode` 可省，缺省 `open`；支持 `delegatesFocus` / `slotAssignment` / `serializable` / `clonable`），按构造器登记进 `TagShadowOptionsMap`（表为 `WeakMap`，与 `__ce_static__` 分开：装饰器与编译器产物写入时序不确定）。**只对 `buildTemplate` 分支生效**：`noView` 分支不建 shadow，选项被忽略并 DEV 提示一次（每个类一次，`ShadowOptWarned` 去重） |
 | `@prop` | `(options?: PropOption)` 或无参 | 外部传入属性，组件内**不可直接赋值**。无默认值必须显式 `type`。不支持 3 参命令式形态 |
 | `@state` | 无参或 `(options?: StateOption)` | 组件内部响应状态，仅组件内修改 |
 | `@computed` | 用于**非静态 getter** | 缓存计算属性，依赖的 prop/state 变化才重算 |
 | `@watch` | `(source: string \| string[], options?: WatchOptions)` | 监视 prop/state；handler `(nv, ov, source, subNv?, subOv?)` |
 | `@query` / `@queryAll` | `@query(selector, cache?: QueryCache)` / `@queryAll(selector)` | ShadowDOM 内 CSS 查询，结果为响应式字段，访问器门控 `isMounted`（`mounted()` 前读到 `undefined`）；`QueryCache.ONCE` 仅查一次。`@queryAll` **没有** cache 参数 |
 | `@csscope` | `(...scopes: Csscope[])` | 用于 **static getter**，返回 `css`\`\` / CSSStyleSheet / 数组 |
-| `@event` | `(eventName: string, eventTarget?: (comp) => HTMLElement \| Promise<HTMLElement> \| Window)` | 绑定非视图事件（window/document/自身元素），事件名支持修饰符；登记进 `DefinitionCompEventMap`（沿父类链继承） |
+| `@event` | `(eventName: string, eventTarget?: (comp) => Element \| Window)` | 绑定非视图事件（window/document/自身元素），事件名支持修饰符；登记进 `DefinitionCompEventMap`（沿父类链继承）。**targetFn 必须同步返回**——`bindEvents` 不 await，返回 thenable 时 DEV 报可读错误并跳过该事件（旧签名曾允许 `Promise<HTMLElement>`，实际从未生效） |
 | `@emits` | `(...names: string[])` | 声明组件事件（必须先声明才能 `emit`），支持通配 `'update:*'` |
 | `@debounced` | `(wait: number, immediate = false)` | 方法防抖（编译期前移，同时保留原函数）；运行时无防抖 |
 | `@throttled` | `(wait: number)` | 方法节流（编译期前移）；运行时无节流 |
@@ -77,8 +83,8 @@ render(): Template | null {
 | `show` | TAG | `(visible: boolean, cbk?: ((el, visible) => void) \| ShowOptions, opts?: ShowOptions)` | 基于 display 切换；带 `transition` 时改为「淡出结束后再 display:none」。第二参可直接传选项（`show(v, { transition: 'fade' })`），内部按 `typeof` 区分回调与选项。**回调时序不对称**：显示时同步调用 `cb(el, true)`；隐藏时等离场落定、`display:none` 之后才调用 `cb(el, false)` |
 | `model` | TAG | `(value: any, updateProp = 'value', modelProp?: string)` | 双向绑定；监听 `update:xxx`，input/textarea/select/checkbox 自动适配。**仅支持静态路径** |
 | `classes` | TAG | `(cls: Record<string, boolean\|string> \| string[] \| string)` | 可与静态 class 混写 |
-| `styles` | TAG | `(style: Record<string, string> \| string \| Array<...>)` | 值支持 `{value, important}`；可与静态 style 混写 |
-| `forEach` | TEXT/SLOT | `(value: any[] \| Record, keyFn: KeyFn, tmpl: TplFn, opts?: StructureTransitionOptions)` | keyed diff；**key 重复/nil 时该项被跳过并 showError**（nil 仅 DEV 下报）；`opts.enter/leave` 走过渡 |
+| `styles` | TAG | `(style: StyleInput)`（`string \| Record<string, string\|number\|{value, important}> \| Array<...>`） | 可与静态 style 混写；串形式按**顶层** `;` 切分（括号/引号内的分号不切，`url(data:…;base64,…)` 安全），`!important` 拆进 `important`。数值 `0` 是**有效值**（`parseValue` 判 `isNil(v) \|\| v === ''`，不是 `isEmpty`）——否则 `0` 既写不进去，又会被 diff 当成「本轮没声明」而移除上一轮的值 |
+| `forEach` | TEXT/SLOT | `(value: any[] \| Record, keyFn: KeyFn, tmpl: TplFn, opts?: StructureTransitionOptions)` | keyed diff；**key 重复/nil 时该项被跳过并 showError**（nil 仅 DEV 下报）；`opts.enter/leave` 走过渡。落位规则见下「keyed diff 的落位顺序」 |
 | `ifTrue` | TEXT/SLOT | `(cond: boolean, tplFn: TplFn, opts?: StructureTransitionOptions)` | 条件渲染；`opts.enter/leave` 走过渡 |
 | `ifElse` | TEXT/SLOT | `(cond: boolean, ifTmpl: TplFn, elseTmpl: TplFn, opts?: StructureTransitionOptions)` | 二分支；切换时旧分支走 leave、新分支走 enter，短暂并存 |
 | `when` | TEXT/SLOT | `(value: string \| number, cases: Array<[(v)=>boolean, TplFn]> \| Record<key, TplFn>, opts?: StructureTransitionOptions)` | switch 模式时 `'default'` 是关键字 key；分支切换走 leave/enter，`opts` 可写字面量 |
@@ -86,6 +92,8 @@ render(): Template | null {
 | `html` | TAG/TEXT/SLOT | `(htmlStr?: string)` | 插入原始 HTML；同文件模块级 `const` 字符串可被编译器折进建树序列（零运行期开销），否则走运行期 `convertHTML` |
 
 **没有 `transition` 指令 / `<transition>` 伪标签**。过渡走「结构指令末尾实参 + 类契约」，见下节。
+
+**keyed diff 的落位顺序**（`reconcileEach`）：先按新序列算出 `adds`（新项 + 参照 key）与 `moveQueue`（需移动的分组，每组带**组内首项的新下标**），然后把「插入」与「移动」合并成一条按新下标**升序**执行的操作队列。这条顺序是契约，不能退回「先全部 add、再统一 move」：① 参照项是本轮新增节点时，移动在 add 之前执行，`refNode.after` 会静默 no-op（`['a','b'] → ['x','b','a']` 终态变 `['x','a','b']`）；② 锚在「之后会移动的旧项」上的新增，插在旧位置不跟着走（`['a','b','c'] → ['c','x','b','a','y']` 得到 `['c','y','b','a','x']`）。升序保证「每个操作执行时参照项已在最终位置」，链式组（整体反转）因此不需要按组长度排序或提前修剪末项。`moveIndex` 字段是组起始下标（旧实现写入的是「当前下标 + 组长度」，不能当位置用）。
 
 ## 过渡（`src/transition/`）
 
@@ -105,13 +113,15 @@ ${forEach(rows, r => r.id, r => h`<li>…</li>`, { enter: 'fade', leave: 'fade',
 |---|---|
 | 类契约 | `ce-{name}-enter-from/-active/-to`、`ce-{name}-leave-from/-active/-to`；`name` 缺省时前缀为 `ce`。预设样式见 `TRANSITION_CSS`（`css` 模板） |
 | 样式注入 | **不自动注入**：结构指令的 DOM 在 shadow root 内，document 层样式无效。两条路：① `setDefaults({ css: [TRANSITION_CSS] })`（全局进每个组件 shadow）；② 组件静态 `css` getter 里 `return [style, TRANSITION_CSS]`（**必须排在末尾**，否则被同特异性的组件 transition 覆盖） |
-| css getter 入参 | 静态 `css` getter 与 `insertStyleSheet()` 只认 `CssTemplate` 与 `CSSStyleSheet`：CSS 文件用 `?tmpl` 导入（需安装 `vite-plugin-compelem-css` 插件，转成**无插值** `CssTemplate`），或 `?inline` 取字符串后自己 `new CSSStyleSheet().replaceSync()`。**裸字符串不在契约内**，传进去会被忽略 |
+| css getter 入参 | 静态 `css` getter 与 `insertStyleSheet()` 只认 `CssTemplate` 与 `CSSStyleSheet`：CSS 文件用 `?tmpl` 导入（需安装 `vite-plugin-compelem-css` 插件，转成**无插值** `CssTemplate`），或 `?inline` 取字符串后 `setDefaults({ css: [str] })`（`setDefaults` 接受裸字符串，内部经 `createSheet`）。**constructable stylesheets 是硬前提**：`@csscope` 在类定义时就要建表，Safari < 16.4 / Firefox < 101 在 `new CSSStyleSheet()` 处抛 `Illegal constructor`，框架不做 `<style>` 回退 |
 | 离场顺序 | `UpdatePoint.freeze()` / `freezeSubComponents()` 冻结订阅（后者遍历整棵离场子树并穿透 shadowRoot，含嵌套子组件）→ 摘 `__c-*` key 标记 → 类动画 → `finalize` 才 `remove` + `destroy` |
 | 首屏 | `appear` 恒关闭：`buildStaticView` 期间置 `component.__firstBuild`，`insertSubView` / `show` 据此跳过入场 |
-| 时长判定 | 起跑用**双 rAF**（起始帧先绘制，否则过渡不触发）；换到 `-to` 并强制重排后，用 `el.getAnimations()` 只挑**实际创建**的 `CSSTransition`/`CSSAnimation`，逐条等 `finished` 全部结束。数量天然精确：`transition: all` 不会把多属性算成 1 个、属性值未变化时不产生动画对象，因此也不会空等超时。没有动画对象时立即落定（显式 `duration` 仍按它计时，保持「声明了动画就等」的语义）；`getAnimations` 不可用时退回「解析 computed style + `transitionend` 计数」的旧路径。元素逐个计时，多根子视图不会被首个元素截断 |
+| 时长判定 | 起跑用**双 rAF**（起始帧先绘制，否则过渡不触发）；换到 `-to` 并强制重排后，用 `el.getAnimations()` 只挑**实际创建**的 `CSSTransition`/`CSSAnimation`，逐条等 `finished` 全部结束。数量天然精确：`transition: all` 不会把多属性算成 1 个、属性值未变化时不产生动画对象，因此也不会空等超时。没有动画对象时立即落定（显式 `duration` 仍按它计时，保持「声明了动画就等」的语义）。元素逐个计时，多根子视图不会被首个元素截断。**`getAnimations` 是硬前提**：旧「解析 computed style + `transitionend` 计数」的回退已删除 |
 | `delay` | 写进元素内联 `transition-delay` / `animation-delay`，**真的延后播放**（不是只加超时预算）。内联长属性优先级高于使用者的 `.ce-*-active` 规则（含其中的 `transition` 简写），所以传了就会覆盖 CSS 自带的 delay；`cleanup` 与 `cancelEnter` 按写入前的基线恢复，不残留。`startClasses` 在插入前/离场前写，落定前一直有效 |
 | 超时预算 | `getAnimations` 路径用 `totalMsOf(anims)`，**不再叠加** `job.delay` —— `effect.getTiming()` 里已经含它，重复加会变成 `duration + 2×delay` 的兜底。显式 `duration` 且无动画对象时才用 `duration + delay` 计时 |
-| `--ce-i` | 过渡期间写在元素上的序号（`INDEX_VAR`），`cleanup` / `cancelEnter` 时移除。结构指令按**批内下标**（`ifTrue` 多根 = 0/1/2）；`forEach` 逐项插入/删除、每项各成一批，下标推不出来，由 `adds.forEach((add, addIndex))` 与 `delKeysArr.forEach((k, delIndex))` 传**本批第几个**。取列表绝对位置会让「长列表追加一项」算出几秒延迟。使用者 `transition-delay: calc(var(--ce-i, 0) * 70ms)`；传了 `delay` 时内联值覆盖它 |
+| `--ce-i` | 过渡期间写在元素上的序号（`INDEX_VAR`），`cleanup` / `cancelEnter` 时移除。结构指令按**批内下标**（`ifTrue` 多根 = 0/1/2，同一项的多根**共享**该序号）；`forEach` 逐项插入/删除、每项各成一批，下标推不出来，由 `adds.forEach((add, addIndex))` 与 `delKeysArr.forEach((k, delIndex))` 传**本批第几个**，首屏多根项同样走逐项 `prepareEnter(roots, spec, i)`。取列表绝对位置会让「长列表追加一项」算出几秒延迟。使用者 `transition-delay: calc(var(--ce-i, 0) * 70ms)`；传了 `delay` 时内联值覆盖它 |
+| 无限动画 | `cssAnimationsOf` 跳过 `iterations === Infinity` 的动画：元素上的长驻动画（`animation: spin 1s infinite`）永远不结束，收进来会让每次过渡落定都卡在超时兜底 |
+| 入场被中断 | 结构指令删除 / `#updateSlot` 换内容前统一 `cancelEnter(nodes)`：同一元素上「入场未落定就被删」时两段 job 不再共用元素级状态（`DELAY_BASE` / `--ce-i` / `ACTIVE`），入场先落定的 `cleanup` 不会抽走离场刚写的内联 delay 与序号 |
 | 零时长 | `duration: 0` / `prefers-reduced-motion: reduce` 时 enter 不挂类、leave 同步 finalize（`delay` 一并忽略，不写内联） |
 | 动效偏好 | `prefers-reduced-motion: reduce` 时全部退化为同步路径（`prefersReducedMotion()`） |
 | `when` 的 opts | `when(value, cases, opts?)` 的第三参可直接写对象字面量：`TEMPLATE_ARG_INDEX` 里 `when: [1]`，只有第 2 参是模板位（cases 由 `collectWhenCases` 逐个展开分支），第 3 参归调用方作用域。运行时 `execCond` 的 REPLACE 与 `ifElse` 走同一条 `replaceSubView` + `optsOf`（`transitionOptsOf` 从实参尾部嗅探带 `enter`/`leave` 的对象）。cases 本身仍必须是字面量对象/数组 |
@@ -135,8 +145,8 @@ ${forEach(rows, r => r.id, r => h`<li>…</li>`, { enter: 'fade', leave: 'fade',
 - `h(strings, ...vars): Template` — HTML 模板标签函数（`render/render.ts`）
 - `css(strings, ...vars): CssTemplate` — CSS 模板。**无插值**：按 strings 缓存共享（`CssTemplateCacheMap`），`sheetOfCssTemplate` 建共享表；**含插值**：每次调用返回携带当前 vars 的新实例（不缓存，否则首次插值被固化），`sheetOfCssTemplate` 建独占表。`CssTemplate.dynamic` 标识是否含插值
 - `createRef<T extends Node>(): RefObject<T>` — `{ current?: T }`
-- `createResource<T>(loader, source?, opts?): Resource<T>` — 命令式异步资源，`@resource` 的底层（`src/resource.ts`）。5 态 `idle / loading / refreshing / ok / error`；`load()` 是**首拉与刷新同一个入口**（`immediate:false` 靠它转正），返回结算 promise、**不 reject**（结果读 `data`、失败读 `error`）；换参时 abort 旧请求 + `seq` 丢弃迟到响应；`refreshing` 期保留旧值但**那个值属于上一次成功的参数**。超时的 `error` 是 `RESOURCE_TIMEOUT`（symbol，框架不写文案）。`opts`: `{ timeout?(不设=不限时), track?, immediate? }`。`@resource` 的视图成员：`data / status / error / busy / load()`，`busy = loading || refreshing`（**不是** `status === 'loading'`）
-- 信号原语（`src/signal.ts`，包根导出）：`signal(initial)` · `computed(fn)`（包根导出名为 `signalComputed`，避免与装饰器 `@computed` 撞名）· `effect(fn, opts?: { asChild?: boolean })` → `EffectNode`（`node.run()` 手动重跑、`node.dispose()`、`node.disposed`）· `batch(fn)` · `onCleanup(fn)` · `flushSync()` · `untrack(fn)` · `onEffectError(cb: (err, effect?) => void)`（登记 effect 运行期异常的全局处理器；异常被隔离不中断本轮其余 effect，未登记任何处理器时 `console.error` 兜底）
+- `createResource<T>(loader, source?, opts?): Resource<T>` — 命令式异步资源，`@resource` 的底层（`src/resource.ts`）。5 态 `idle / loading / refreshing / ok / error`；`load()` 是**首拉与刷新同一个入口**（`immediate:false` 靠它转正），返回**本轮**结算 promise、**不 reject**（结果读 `data`、失败读 `error`）；换参时 abort 旧请求 + `seq` 丢弃迟到响应；`refreshing` 期保留旧值但**那个值属于上一次成功的参数**。返回值不能用「读 `current` 信号」实现：事件派发全程包 `batch()`，handler 里读到的仍是上一轮的 promise，`await load()` 会等到上一轮结算。实现是 `waiters` 队列——`load()` 每次新建 promise 并登记，成功 / 超时 / 失败 / 被取代 / abort、idle 与 source 未就绪分支、`dispose()` 都 `flushWaiters()`。超时的 `error` 是 `RESOURCE_TIMEOUT`（symbol，框架不写文案）。`opts`: `{ timeout?(不设=不限时), track?, immediate? }`。`track` 模式（`@resource` 未给 `source` 时的默认）把 loader 同步段上的读取当依赖，但**读自己的 `data/status/error` 不算依赖**（`untrackIfInTrackLoader`，否则「取数 → 写 data → 重取」自激）；`dispose()` 后 `status` 回 `idle`，abort 的调用一律容错（用户挂在 signal 上的监听器抛错不会让超时跳过 `reject(RESOURCE_TIMEOUT)`）。`@resource` 的视图成员：`data / status / error / busy / load()`，`busy = loading || refreshing`（**不是** `status === 'loading'`）
+- 信号原语（`src/signal.ts`，包根导出）：`signal(initial)` · `computed(fn)`（包根导出名为 `signalComputed`，避免与装饰器 `@computed` 撞名）· `effect(fn, opts?: { asChild?: boolean })` → `EffectNode`（`node.run()` 手动重跑、`node.dispose()`、`node.disposed`）· `node.dispose?.()`（`SubCell` 内部新增：摘上游并在 computed 时减 `computedCount`，已 dispose 的 computed 读缓存不重算；普通 signal 是 no-op）· `batch(fn)` · `onCleanup(fn)` · `flushSync()` · `untrack(fn)` · `onEffectError(cb: (err, effect?) => void)`（登记 effect 运行期异常的全局处理器；异常被隔离不中断本轮其余 effect，未登记任何处理器时 `console.error` 兜底）。**订阅方向是「上游强引用下游」**（源节点的 `links` 里存 `link.sub = 订阅者`），所以「长命源 ← 短命订阅者」必须显式 `dispose`，否则订阅者的闭包（乃至整个组件实例）被源永久钉住。组件侧已自动兜底：`__finalize()` 遍历 `this.__s` 调 `dispose()`，`@computed` 不需要用户手工释放；只有框架外自建、且生命周期短于其上游的 `signalComputed` 节点才需自己调
 - `defineComponents()` — 注册所有 `@tag`（非 immediate）组件；`defineComponentsSubset(names: string[])` — 按需注册子集（宿主只用少部分组件时省启动开销）
 - `writeModelProp(key, v, comp)` / `hasEmitListener(comp, node, evName)` / `hasModelListener(key, comp)` — model 三路分派原语（编译注入的 prop setter 直调；同值早退）
 - `slotOriginOf(fn): SlotOrigin \| undefined` / `type SlotOrigin { owner, subId, fx?, bv? }` — 插槽钩子出处查询（见下）
@@ -156,11 +166,11 @@ ${forEach(rows, r => r.id, r => h`<li>…</li>`, { enter: 'fade', leave: 'fade',
 
 ## CompElem 内置成员（`src/CompElem.ts`）
 
-只读 getter：`cid` · `attrs` · `props` · `renderRoot` / `renderRoots`（WeakRef 快照）· `parentComponent` · `wrapperComponent` · `rootComponent` · `slotHooks` · `cssSheets` · `isMounted`（DOM 是否可用：首屏渲染时先置 true 再调 `mounted()`，`__finalize()` 随 DOM 拆解清零）· `isDestroyed`（freeze 或 finalize 之后即为 true）· `cssVars`（返回 `{ c: v }` 自动生成 `--c` 类变量并建 effect）
+只读 getter：`cid` · `attrs` · `props` · `renderRoot` / `renderRoots`（WeakRef 快照；`renderRoot` 只是**第一个**顶层元素，`#renderRoots` 未赋值前返回 `[]`）· `eventRoot`（事件委托锚点：有 Shadow DOM 时是 `shadowRoot`，否则退回 `renderRoot`——不能用 `renderRoot` 当锚点，多根模板与首屏 `forEach` 首批会漏）· `internals`（`ElementInternals`，仅当子类声明 `static formAssociated = true` 且环境支持时存在）· `parentComponent` · `wrapperComponent` · `rootComponent` · `slotHooks` · `cssSheets` · `isMounted`（DOM 是否可用：首屏渲染时先置 true 再调 `mounted()`，`__finalize()` 随 DOM 拆解清零）· `isDestroyed`（freeze 或 finalize 之后即为 true）· `cssVars`（返回 `{ c: v }` 自动生成 `--c` 类变量并建 effect）
 
 `slots`（`Record<string, Node[]>`，无名插槽为 `default`）由**构造器装到具体子类的原型**上（读内部 `__s.slots` 信号，模板里 `this.slots.xxx` 可作依赖源）；基类只留 `declare slots` 类型声明。**子类类体自己声明 `get slots()` 会顶掉框架实现、恒读空桩**——不要在子类写 slots 访问器。
 
-方法：`emit(evName, arg?, event?)` · `on(evName, cb)` · `once(evName, cb)` · `off(evName, cb?)` · `nextTick(cbk)` · `forceUpdate()` · `updateProps(props, force?)` · `insertStyleSheet(sheet): CSSStyleSheet \| null`（动态模板按调用点 strings 去重：重复调用复用同一张表并 `replaceSync` 最新文本，不重复 adopt） · `getSubViewNodes(tmplFn, ...args): Node[]`（把已编译子模板回调渲染成节点；回调必须带 provenance——经 `slot()` 登记，否则 DEV 报错返回 `[]`）· `destroy()` = `__freeze()` + `__finalize()`
+方法：`emit(evName, arg?, event?)` · `on(evName, cb)` · `once(evName, cb)` · `off(evName, cb?)` · `provide(key, value)`（见「上下文」）· `inject(key, fallback?)`（返回惰性响应式引用）· `nextTick(cbk)` · `forceUpdate()` · `updateProps(props, force?)` · `insertStyleSheet(sheet): CSSStyleSheet \| null`（动态模板按调用点 strings 去重：重复调用复用同一张表并 `replaceSync` 最新文本，不重复 adopt；`null` 表示该组件没有 shadow root） · `getSubViewNodes(tmplFn, ...args): Node[]`（把已编译子模板回调渲染成节点；回调必须带 provenance——经 `slot()` 登记，否则 DEV 报错返回 `[]`）· `destroy()` = `__freeze()` + `__finalize()`
 
 `emit()` 把 `event`（传入时）与 `target`（组件实例）挂到 `arg` 上；`target` 是**不可枚举**属性，读取正常，但 `JSON.stringify(arg)` 不会因实例更新树的 `parent ↔ children` 成环而抛 TypeError。
 
@@ -174,10 +184,12 @@ ${forEach(rows, r => r.id, r => h`<li>…</li>`, { enter: 'fade', leave: 'fade',
 
 生命周期（按序）：`propsReady(props)` → `render()`（**运行时为存根**，视图唯一来源是编译产物 `__ce_static__.buildTemplate`；源码里仍写 `render()` 返回 `h` 模板）→ `beforeMount()` → `mounted()`；更新时**没有** `shouldUpdate(changed)`/`updated(changed)` 钩子——一轮 flush 结束后、且本组件有视图 effect 真的跑过时触发 `afterUpdate()`（`@watch`/`cssVars` 变化不触发；无视图组件永不触发）；`<slot>` 变动时 `slotChange(slot, name)`；外部属性变更时 `attributeChangedCallback(name, oldValue, newValue)`；销毁时 `beforeDestroyed()` → `destroyed()`。
 
+**表单关联（FACE）**：子类声明 `static formAssociated = true` 即参与 `form.elements` / `FormData` / `form.reset()`，构造期自动 `attachInternals()`（失败静默为 `undefined`），经 `this.internals` 调 `setFormValue` / `setValidity`。四个标准回调在基类留空实现，按需覆盖：`formAssociatedCallback(form)` · `formDisabledCallback(disabled)` · `formResetCallback()` · `formStateRestoreCallback(state, mode)`。未声明 `formAssociated` 的组件**不** attach，避免被无端纳入表单。
+
 ### setup 三分支（`setup()` 首屏）
 
 1. `__ce_static__.noView` → 无视图组件，不建 Shadow DOM，仅装 `watchEffects`/`cssEffect`（`setupViewIndependentEffects`）
-2. `__ce_static__.buildTemplate` → `attachShadow` + `buildStaticView` + 装 watch/css effects
+2. `__ce_static__.buildTemplate` → `attachShadow`（选项取 `TagShadowOptionsMap.get(ctor)`，缺省 `{mode:'open'}`；三级复用 `#shadow ?? this.shadowRoot ?? attachShadow`，所以 closed / 预 attach open root / setup 重试都安全） + `buildStaticView` + 装 watch/css effects
 3. 两者皆无 → **throw `Component is not compiled @compelem/compiler plugin is required`**
 
 基类自带 `static __ce_static__ = { noView: true }`：为 skipInjection 类（mixin 工厂 / 跨文件基类，编译器看不见 super 链的视图）的 `{...Reflect.getPrototypeOf(this).__ce_static__}` 继承兜底。副作用是未编译类也会经原型链继承到 `noView`，故 noView 分支额外要求 `isCompilerTouched(ctor)`（沿原型链找自有 `__ce_static__`）——**不要删基类这个字段**（见 `CompElem.ts:99-122` 注释的实测记录）。
@@ -185,20 +197,62 @@ ${forEach(rows, r => r.id, r => h`<li>…</li>`, { enter: 'fade', leave: 'fade',
 ## 事件
 
 1. **原生事件**：`<div @click>` → 回调收原生 Event
-2. **扩展原生事件**（`events/extends.ts`）：`resize`（ResizeObserver）· `outside[.mousedown/mouseup/click/dblclick]`（默认 click）· `mutate[.attr/child/char/tree]`（MutationObserver，必须带修饰符，裸 `@mutate` 报 `E-MUTATE-MODIFIER`）。mutate 回调 detail 含 `type`（attr/child/char）、`target`、`deep`（是否深层变动）；`.attr`/`.child` 只收浅层，`.char` = 直接文本子节点（浅语义，observe 自动开 subtree——characterData 变动发生在 Text 子节点上，不开 subtree 一条记录都收不到），`.tree` 全收。组合修饰符（`@mutate.tree.attr.child`）把同一 handler 登记进多个槽，运行期**按记录去重**（每条记录只调一次），回调内按 `type + deep` 分支
+2. **扩展原生事件**（`events/extends.ts`）：`resize`（ResizeObserver）· `outside[.mousedown/mouseup/click/dblclick]`（默认 click）· `mutate[.attr/child/char/tree]`（MutationObserver，必须带修饰符，裸 `@mutate` 报 `E-MUTATE-MODIFIER`）。mutate 回调 detail 含 `type`（attr/child/char）、`target`、`deep`（是否深层变动）；`.attr`/`.child` 只收浅层，`.char` = 直接文本子节点（浅语义，observe 自动开 subtree——characterData 变动发生在 Text 子节点上，不开 subtree 一条记录都收不到），`.tree` 全收。组合修饰符（`@mutate.tree.attr.child`）把同一 handler 登记进多个槽，运行期**按记录去重**（每条记录只调一次），回调内按 `type + deep` 分支。两种观察者都是**硬前提**：构造器缺失时直接抛，不做兼容回退。
 3. **组件事件**：`emit()` 运行期**不校验** `@emits`；`@emits` 决定的是「父端能否用 `@xxx` 绑定」——未声明的名字会被 `registerEvent` 当原生事件监听（`matchEmit` 沿父类链查 `DefinitionCompEmitMap`，支持通配 `update:*`）。`emit()` 无 `wrapperComponent` 时模板通道无人接收（`on()` 订阅者仍会收到）；宿主带 `emit-native` 特性时改走 `dispatchEvent(new CustomEvent(...))`（`bubbles:false, composed:false, cancelable:true`，载荷在 `detail`）。另有实例订阅通道 `on/once/off`（回调收 emit 载荷对象），与模板绑定互不影响，供「监听方不是渲染 owner」的场景使用。处理器登记在**写回调的那个组件**（provenance owner）的 `_subComponentEventMap` 上，key 是子节点本身（`WeakMap`）：节点回收即释放，移除路径上不需要显式清理；插槽内容登记在父组件、宿主自己的子节点登记在宿主，两边互不可见
 
 事件修饰符（`.` 连接，可组合）：通用 `debounce:100/throttle:100/once/capture/passive`；原生 `stop/prevent/self`；鼠标 `left/right/middle`；键盘 `ctrl/alt/shift/meta`（可组合）+ `esc/字母...`（并列可选、不可组合）。跨框架（React/Vue）时给标签加 `emit-native` 属性把组件事件转 CustomEvent。
 
+`once` 与输入过滤（键位 `/` 鼠标键 `/` 修饰键）组合时，`once` 收在**过滤之后**的最内层（`applyEventModifiers` 的 `wrapControlFn(cbk, f, hasInputFilter(f))`），委托预摘也只在 `hasInputFilter(f)` 为假时发生：否则监听会在「按错键」那一次就被消耗掉。SVG 元素同样走委托——派发守卫用 `el instanceof Element`，不是 `HTMLElement`。
+
 **单绑定约定（编译期强制）**：同一元素上每个事件名只允许一条绑定，修饰符不区分——`@click.stop` + `@click.prevent` 报 `E-EVENT-DUP`，多路逻辑在回调内自行分支；每种 TAG 指令同样只允许一次（`E-DIRECTIVE-DUP`，含自定义指令）。多类型观测写组合修饰符（`@mutate.tree.attr.child`），不写多条 `@mutate.*`。动态 `@event` 路径编译期不可见，运行期保持原生多监听语义（mutate 多注册仍合并回调与 observe 选项，DEV warn 提示）。
 
-委托机制（`events/event.ts`）：`focus/blur/visibilitychange/wheel` 恒走捕获（`CAPTURE_EVENTS`）；`mouseenter/mouseleave/pointerenter/pointerleave` 不委托（`NO_DELEGATE_EVENTS`）；`scroll` 等元素级事件独立注册（`ELEMENT_EVENTS`）；其余在 `renderRoot` 上做委托，捕获/冒泡分桶（`::c` / `::b`）以免同节点混写时重复派发。
+委托机制（`events/event.ts`）：`focus/blur/visibilitychange/wheel` 恒走捕获（`CAPTURE_EVENTS`）；`mouseenter/mouseleave/pointerenter/pointerleave` 不委托（`NO_DELEGATE_EVENTS`）；`scroll` 等元素级事件独立注册（`ELEMENT_EVENTS`）；其余在 **`eventRoot`（shadowRoot）** 上做委托——锚点必须是 shadowRoot 而不是 `renderRoot`：后者只是第一个顶层元素，多根模板的其余根与首屏 `forEach` 首批会退化成逐元素监听。捕获/冒泡分桶（`::c` / `::b`）以免同节点混写时重复派发。
+
+**一次事件一轮 flush**：`wrapControlFn`（debounce/throttle/once 的最内层）、`dispatchDelegated` 整趟派发、`emitEvent` 都包 `batch()`，因此 handler 里连写多个 state 只跑一轮 effect、只触发一次 `afterUpdate()`。flush 仍是**同步**的——handler 返回时 DOM 已落定，不需要 `await nextTick`；反过来，handler 内部写完后立即读 DOM 拿到的是**批量前的状态**，需要中途读请自己 `flushSync()`。
 
 子模板（`buildSubTemplateView`，插槽内容与 `getSubViewNodes`）的事件条目在 `renderTemplate` 里只压进 owner 的 `bindList`，构建末尾统一 `bindEvents(ctx)` flush。首屏那次挂载末尾的 flush 只覆盖首代，换代时必须靠这一句，否则第二代起插槽内容的绑定全部失效。
 
+`bindEvents` 对**尚未入文档**的节点只做寄存（`deferredList`），不立即注册：首屏模板与子视图 fragment 在插入前就会 flush，此时注册会退化成逐元素监听，并被组件级 `AbortController` 强持有到销毁（keyed 删除的行节点因此泄漏）。节点入文档后由 mount 末尾 / `insertSubView` 插入后 / 插槽 append 后的 flush 统一走委托；微任务兜底只对「始终没进文档」的条目退回逐元素监听。`forEach` 增量新增的 flush 必须放在 `placeOps` 落位之后。
+
+## 上下文（provide / inject）
+
+```ts
+import { createContextKey } from 'compelem'
+
+// 键是模块级共享的 Symbol（createContextKey 用 Symbol.for，跨打包副本也能对齐）
+export const THEME = createContextKey('theme')
+
+// 提供端
+@state theme = 'light'
+propsReady() { this.provide(THEME, this.theme) }             // 必须早于子孙第一次读取
+@watch('theme') onTheme(v: string) { this.provide(THEME, v) } // 后续更新（写 signal，消费者自动重渲染）
+
+// 消费端
+theme = this.inject(THEME, 'fallback')                        // ContextRef<string>，T 由 fallback 推导
+render() { return h`<p>${this.theme.value}</p>` }
+```
+
+| 规则 | 说明 |
+|---|---|
+| 返回类型 | `inject()` 返回 `ContextRef<T>`（只有 `value` getter），**不是**裸值。字段初始化器在构造期执行、父链还没建立，裸值只能拿到 `undefined`——getter 把解析推迟到第一次读（render / mounted / 事件回调） |
+| 响应式 | provider 侧的值存成 signal，`provide(key, 新值)` 即更新；消费者在 effect（模板）里读 `.value` 会自动重渲染。传裸值的最初版本若能读到就不会"冻结"，与 Vue 的 ref 语义一致 |
+| 查找链 | `wrapperComponent ?? parentComponent` 逐级上溯——**渲染 owner 优先**，不是 DOM 父节点。插槽内容的 DOM 父是子组件、渲染 owner 是外层父组件，按 Vue 语义应该看到外层提供的值（`test/browser/context.spec.ts` 里验证过） |
+| 自身不可见 | 从父级开始找，自己 `provide` 的 key 自己 `inject` 不到（与 Vue 一致） |
+| 无 provider | 有 fallback 就用它；没给 fallback 则 DEV `console.warn` 一次并返回 `undefined`。`provide(key, undefined)` 算「提供了」——命中后不再回落 fallback |
+| 时机 | 构造器 / `propsReady` / `beforeMount` 都行；**写到 `mounted()` 太晚**（子组件在父组件 setup 期间已挂载并读完了） |
+| 销毁 | `__finalize()` 清表（`disposeContext`），signal 随之释放；此后再读回落 fallback/告警 |
+| 键 | `ContextKey` 是 Symbol，只能用 `createContextKey('name')` 创建；不接受 string（拼写错误/撞名无法在编译期发现）。key 不带值类型，`T` 在 `provide<T>` / `inject<T>`（或 fallback）处表达 |
+| 底表 | 实例上的 `Symbol('compelem.context')` 属性（不可枚举），不进 `props` / 不参与序列化 |
+
+实现：`src/context.ts`（`provideContext` / `createInjection` / `disposeContext`），`CompElem#provide/#inject` 是薄包装。`inject` 用 `arguments.length` 区分「传了 undefined 作 fallback」与「没传」。
+
 ## 样式
 
-- `@csscope(Csscope.INNER, Csscope.GLOBAL) static get anyName()` + `css` 模板，3 层域可任意组合；INNER 走 shadowRoot `adoptedStyleSheets`，HOST 注入最近宿主 shadowRoot（无宿主则 document）
+- `@csscope(Csscope.INNER, Csscope.GLOBAL) static get anyName()` + `css` 模板，3 层域可任意组合；INNER 走组件 shadowRoot，HOST 注入最近宿主 shadowRoot（无宿主则 document）
+- **样式注入只有一个入口**：`render/style-sheet.ts` 的 `adoptStyleSheets(target, sheets)`——并入 `adoptedStyleSheets`（追加合并，target 原有的表不被覆盖；批内与表内去重；整批只赋值一次）。全仓不得再直接写 `adoptedStyleSheets`（devtools 只读不写）。**没有 `<style>` 回退路径**：constructable stylesheets 是硬前提
+- **建表**：`createSheet(text)` = `new CSSStyleSheet()` + `replaceSync`；`sheetOfCssTemplate` 对无插值模板按 `strings` 共享一张表（`CssStyleSheetCacheMap`），含插值模板每次新建。模块顶层不建表（建表只在被调用时发生），这是 tree-shaking 与「Node 里 import 本模块不抛」的分界——但**不解**救 `@csscope` 的装饰期求值：没有 `CSSStyleSheet` 的环境在类定义时就失败
+- **GLOBAL 域在装饰期注入**：`@csscope(..., Csscope.GLOBAL)` 求值时直接把表并入 `document.adoptedStyleSheets`（语义就是「定义即生效」）；没有登记表、也没有延迟补注，devtools 直接从 `document.adoptedStyleSheets` 读全局表
+- **Trusted Types**：全仓 `innerHTML` 写入收敛到 `render/safe-html.ts` 的 `setHTML`（惰性建 `compelem` 策略，`trusted-types` 指令需放行该名字；创建失败只 DEV 告警一次并退回裸字符串）。编译产物的 `buildTemplate` 不再直接写 `template.innerHTML`，改调 `this._ceSetHTML(el, html)`——这是产物/运行时之间的新契约，与 `_ceWalkSplit` 同类，**改编译器后必须锁步升级运行时**
 - 全局配置：`setDefaults({ css: [sheet...], '组件tag名': {默认props} })`（`config.ts`）。组件级默认 props 的键必须是**含连字符的小写 tag 名**（自定义元素命名约束；`css`/`global` 为保留键），由 `#initProps` 消费，优先级：外部传入 props/attributes > setDefaults 组件默认 > 类字段默认值。`global` 键目前仅存在于类型声明，运行时未消费
 
 ## 最小完整示例
@@ -260,6 +314,8 @@ export class MyCounter extends CompElem {
 | **结构指令** | `forEach` `ifTrue` `ifElse` `when` `slot` | 产生/删除 DOM 子树，模板函数必须返回创建函数而非直接返回模板 |
 | **非结构指令** | `show` `bind` `classes` `styles` `model` | 仅修改已有 DOM 属性，依赖在外部收集 |
 
+**旧值从哪来（`buildArgs` 契约）**：指令的「上一轮值」按更新点自存（`up.__ov` 值 / `up.__ovk` key），首次更新回落到建树时由 `seedOldArg()` 写入的首屏值（`up.__iv` / `up.__ivk`），最后才退回 `ov === undefined ? args[0] : ov`。旧实现只有最后一档，于是「首屏值是 `undefined`、首个真值是 `true`」被当成同值丢弃——`ifTrue` / `ifElse` / `when` / `show` / `html` 此后永久不渲染。改 `buildArgs` 签名或建树点时必须成对同步（`render.ts` 两处 push 点）。
+
 ## 常见坑
 
 - **prop 不可在组件内赋值**（编译期 E-PROP-ASSIGN）；修改请 `model: true` 或 `emit('update:xxx', ...)`
@@ -273,6 +329,14 @@ export class MyCounter extends CompElem {
 - **基类要复用一段静态视图**：定义模块级 `const` 字符串，模板里 `${html(CONST)}`（同文件时编译器折进建树序列，跨文件走运行期 `html`，语义相同）
 - 组件有多种「基类视图」需求时，优先**独立子组件 + slot/prop 组合**而不是视图继承
 - 子类不要自己声明 `get slots()`（顶掉框架原型安装，恒读空桩）
+- **函数值只能走 `.prop`**：属性通道（`@prop` 反射 `helpers.ts` `updateAttribute`、slot props `#applySlotProps` / `_updateSlot`、模板属性插值 `write.ts` `wAttr` / `wAttrT`）跳过不写；文本 / class / style 通道（`wText` / `wClass` / `wStyle` 共用 `t2s`）与 `cssVars` 宿主镜像渲染为空串（`cssVars` 落 `initial`）——函数源码不会进 DOM；任一通道命中函数时 DEV 报一次错（每个 node + 通道，`WarnedValues` 去重），文案带通道与改法提示（如 text 通道："call it or pass the result"）。同理，`wText` 拿到**普通对象**会渲染 `[object Object]`（与 Lit 一致），DEV 另发一条一次性提示——只提示不改语义，因为「对象转文本」没有唯一正确解（要 `String()`、`JSON`、还是自定义格式化由调用方决定）。代价：prop 反射不做移除，`string → function` 切换后旧特性会残留（移除会触发 `attributeChangedCallback` 回落默认值，反而冲掉函数值）
+- **`html()` 里的 `<PascalCase>` 靠类名反查标签**（`DefinitionTagMap` 以 `ctor.name` 为键）：宿主 minify 改类名后运行期对不上，此时**任何环境都报错**并原样保留标签（编译期能静态替换的字面模板不受影响）。需要 minify 安全的写法：直接写 kebab 标签，或让编译器做静态转换
+- **`DefinitionTagMap` / `DefinitionComponentMap` 是无原型对象**：`constructor` / `toString` / `__proto__` 都不会被误判成已注册组件（不要换回 `{}`）
+- **`bind(obj)` 的移除语义**：上一轮有、本轮消失的键会被**主动移除**（prop 传 `undefined`、attr 传 `null`），不是「保持上次的值」
+- **`DomUtil.clear(el)` 只销毁子树里的组件、不摘 DOM**；要连节点一起删请用 `DomUtil.remove`（它带同父守卫，`endNode` 不在同一父节点时只摘 `startNode`）
+- **`@csscope` 的静态 getter 里可以读 `this`**（装饰器求值时会 `call(target)`）；devtools 只求值被 `@csscope` 标注的 getter（`CssScopeGetterMap`），其他静态 getter 不会被探测
+- **`setDefaults` 的组件键必须是含连字符的小写 tag 名**：`{ MyButton: … }` / `{ button: … }` 会被 DEV 告警并忽略；`css` 入参接受裸字符串（内部建表），而 `@csscope` 静态 getter 只认 `CssTemplate` / `CSSStyleSheet`
+- **`@resource` 的 loader 可以读自己的 view**：创建期的重入由「idle 空壳占位」挡住，track 模式下这类读取也不成为依赖（不会「取数 → 写 data → 重取」自激）
 
 ## 编译契约 `__ce_static__`（权威定义：`src/types.ts` `CompiledStatic`）
 
@@ -306,12 +370,15 @@ export class MyCounter extends CompElem {
 - `README.md` / `README_ZH.md` — 完整教程
 - `_SPEC.md`、`_Algo.md` 等下划线文件 — 内部设计规格（注意可能滞后于 working tree）
 - `F:\github\compelem-compiler` — 配套编译插件仓库（D/E 码、`__ce_static__` 注入、前移逻辑的权威）
-- `F:\github\compelem-harness` — 探针页与 demo 宿主（private，不发布；`dev/index.html` 主入口，`dev/_*_probe.mjs` 是 CDP 探针 runner，经别名直接消费本仓库 `src/`）
+- `F:\github\compelem-harness` — demo 宿主（private，不发布；`dev/index.html` 主入口，`dev/transition*.{html,ts}` 过渡演示，`dev/resource-*/` 演示 `@resource` 的各种写法，经别名直接消费本仓库 `src/`）。**只放手工验证页，不放自动化断言**——手写 CDP 探针已全部迁走并删除
+- `test/browser/` — 浏览器端 web test（`*.spec.ts` 用例 + `pages/` 页面 + `vite.config.mts` 宿主）；组件级行为以这里为准
 - `src/index.ts` — 导出总入口；`src/types.ts` — 全部选项类型与 `CompiledStatic` 契约
 - `dist/index.d.ts` — ⚠️ 可能滞后于 src，仅作参考
 
 ## 维护约定
 
 **修改 `src/` 中任何公开 API（新增/改名/删除导出、装饰器与指令签名、选项字段、`CompiledStatic` 契约字段）时，必须同步更新本文件与概览中的版本号。** 本文件是 AI 与开发者的首要 API 参考，滞后比没有更危险。
+
+**新增/改名 `CompElem` 公开成员时，还要同步编译器里三处手工镜像**（少列 = 模板里合法引用被误报，多列 = 漏报）：`compelem-compiler/src/analyze/conventions.ts` 的 `COMPELEM_MEMBERS`、`src/analyze/resource-extract.ts` 的保留名集合（`E-RESOURCE` 撞名判定）、`src/analyze/template-rules.ts` 的 `KNOWN_BASE_MEMBERS`（`this.x` 成员校验）。改完必须 `npm run build` 重编 compiler dist，再清 harness 的 `node_modules/.vite` 并跑 `dev/_members_audit.mjs` 复核。
 
 **诊断文案口径（两侧各自统一，不混用）**：运行期 console（`showError/showTagError/showWarn`、signal 兜底日志）一律**英文事实态**，机读优先；编译器 E/W 码说明一律**中文**，面向开发者的构建指引。新增诊断按所在侧遵循，不引入第三种风格。

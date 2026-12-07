@@ -1,6 +1,11 @@
 /**
  * 信号模型
  */
+import { registerRuntime } from './runtime-identity'
+
+// 模块求值即登记：第二份 compelem 会在此告警（同版本副本也能识别）
+registerRuntime()
+
 export type CleanupFn = () => void
 export type EffectFn = () => void
 export type ComputedFn<T> = () => T
@@ -11,6 +16,12 @@ export interface SignalNode<T> {
   // 非跟踪读：求值语义与 `get value()` 相同（computed 脏则求值），但**不建依赖**
   peek(): T
   readonly?: boolean
+  /**
+   * computed 的显式释放：摘掉它订阅的上游信号（长命 signal / context 的 provider 链
+   * 不再持有本节点的闭包），此后读取返回最后一次缓存值、不再重算。
+   * 普通 signal 调用为 no-op。
+   */
+  dispose?(): void
 }
 
 // 订阅关系的持有者
@@ -130,13 +141,14 @@ function unlink(l: Link) {
   if (prev !== null) prev.next = next
   else if (l.sub.head === l) l.sub.head = next
   if (next !== null) next.prev = prev
+  // 订阅解除必清引用：lastOwner 只承担「同一轮同一 owner 去重」，
+  // 留着已 dispose 的 owner 会把整个组件闭包钉在长命信号上（context provide / 模块级 signal）。
+  if (l.sub.lastOwner === l.owner) l.sub.lastOwner = null
   l.prev = l.next = null
 }
 
 function linkInto(o: LinkOwner, sub: Sub): boolean {
   if (sub.runId === runId && sub.lastOwner === o) return false
-  sub.runId = runId
-  sub.lastOwner = o
   const links = o.links
   const i = o.cursor
   let link: Link
@@ -148,6 +160,9 @@ function linkInto(o: LinkOwner, sub: Sub): boolean {
     link = { owner: o, sub, prev: null, next: null }
     links.push(link)
   }
+  // 必须在 unlink 之后写：unlink 会把指向本 owner 的 lastOwner 清掉
+  sub.runId = runId
+  sub.lastOwner = o
   link.next = sub.head
   if (sub.head !== null) sub.head.prev = link
   sub.head = link
@@ -209,8 +224,11 @@ function drainComputed(): void {
   if (draining || computedQueue.length === 0) return
   draining = true
   drainGen++
-  const budget = 64 + computedCount * 8
+  // 预算按「活着的 computed 数」定标，并给上限：computedCount 只随创建递增，
+  // 不设上限会让护栏在长命进程里慢慢失去意义。
+  const budget = 64 + Math.min(computedCount, 1024) * 8
   let steps = 0
+  let overflow: string[] | null = null
   try {
     while (computedQueue.length) {
       if (++steps > budget) {
@@ -219,16 +237,30 @@ function drainComputed(): void {
           const k = c.label || '<anonymous computed>'
           tally.set(k, (tally.get(k) ?? 0) + 1)
         }
-        throw cyclicError('drain', [...tally.keys()], `单轮重算超过 ${budget} 次仍未收敛。`)
+        overflow = [...tally.keys()]
+        break
       }
       const c = computedQueue.pop()!
       // 允许本轮后续被重新标脏入队（值真变时 notify 会再排它，那是有意义的一轮传播）
       c.gen = 0
-      updateComputed(c)
+      // 逐个隔离：单个 computed 抛错不能吞掉队列里其余节点的传播
+      // 异常逃逸会让 finally 清空队列，本轮下游 effect 永不入队
+      try {
+        updateComputed(c)
+      } catch (err) {
+        reportEffectError(err, undefined)
+      }
     }
   } finally {
     draining = false
-    if (computedQueue.length) computedQueue.length = 0
+    if (computedQueue.length) {
+      // 未收敛/中断的残留：脏标记仍在，读取时由 getter 补算，队列本身不跨轮堆积
+      for (const c of computedQueue) c.gen = 0
+      computedQueue.length = 0
+    }
+  }
+  if (overflow !== null) {
+    throw cyclicError('drain', overflow, `drain did not converge after ${budget} recomputations.`)
   }
 }
 
@@ -423,6 +455,8 @@ class SubCell implements Sub {
    */
   private resolveValue(trackIt: boolean): any {
     if (this.computed) {
+      // 已显式 dispose 的 computed 不再求值，返回最后一次缓存值
+      if (this.disposed) return this.cached
       // 环检测：本 computed 仍在自己的求值栈上却被再次读到 = 依赖环。
       // 预算式护栏对「值相等即收敛」的环（如 NaN 不动点）检测不到，
       // 故用求值栈直接判定，报错并附带环上节点标签链。
@@ -464,6 +498,20 @@ class SubCell implements Sub {
     notify(this)
     drainComputed()
     if (batchDepth === 0) flush()
+  }
+
+  /**
+   * 释放本节点订阅的上游。computed 用它能从「长命 signal / context provider 链」上摘下来，
+   * 否则读 context 的 computed 会永久持有 provider 一侧的整条链。
+   *
+   * 普通 signal 调用为 no-op（它自己就是源头，没有上游订阅）。
+   * 下游 effect 若仍持有本节点的 link，读取只是拿到缓存值、不再被通知。
+   */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    unlinkAll(this)
+    if (this.computed && computedCount > 0) computedCount--
   }
 }
 

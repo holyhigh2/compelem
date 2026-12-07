@@ -60,16 +60,32 @@ const bannerPlugin = (banner: string, outDir: string): Plugin => ({
 })
 
 export default defineConfig(({ mode }) => {
-  const isProd = mode === 'production'
+  // 双趟构建：
+  //   根入口趟（production / development）产出 index.* + 可选的 UMD；
+  //   子路径趟（production-entries / development-entries）产出 signal/resource 两个入口。
+  // UMD 只支持单入口，所以不能合并成同一趟。
+  const isProd = mode.startsWith('production')
+  const isEntries = mode.endsWith('entries')
   const outDir = isProd ? 'dist' : 'dist-dev'
 
-  /** esm/cjs 通用输出项 */
+  /** 根入口（兼容老用法） */
+  const rootEntry = { index: 'src/index.ts' }
+  /** 子路径入口：共享代码由 rollup 自动切 chunk */
+  const subEntries = {
+    signal: 'src/signal.ts',
+    resource: 'src/resource.ts',
+  }
+
+  /** esm 输出项（ESM-only：浏览器与 bundler 都只消费 ESM） */
   const baseOutput = [
-    { format: 'es' as const, entryFileNames: 'index.esm.js' },
-    { format: 'cjs' as const, entryFileNames: 'index.cjs.js' },
+    {
+      format: 'es' as const,
+      entryFileNames: isEntries ? '[name].esm.js' : 'index.esm.js',
+      chunkFileNames: 'chunks/esm/[name]-[hash].js',
+    },
   ]
 
-  /** dev 额外产出 UMD（与 rollup 原配置一致） */
+  /** dev 额外产出 UMD（与 rollup 原配置一致；多入口趟不产出） */
   const devExtraOutput = {
     format: 'umd' as const,
     entryFileNames: 'compelem.umd.js',
@@ -84,14 +100,18 @@ export default defineConfig(({ mode }) => {
     target: 'esnext',
     build: {
       outDir,
-      emptyOutDir: true,
-      // 仅提供 entry；具体格式与文件名由 rollupOptions.output 决定（prod 2 种 / dev 3 种）
+      // 根入口趟清空目录；子路径趟必须保留根入口产物
+      emptyOutDir: !isEntries,
+      // 具体格式与文件名由 rollupOptions.output 决定
       lib: {
-        entry: 'src/index.ts',
+        entry: isEntries ? subEntries : rootEntry,
       },
       rollupOptions: {
         external: ['myfx'],
-        output: isProd ? baseOutput : [...baseOutput, devExtraOutput],
+        output:
+          isProd || isEntries
+            ? baseOutput
+            : [...baseOutput, devExtraOutput],
       },
       // prod 用 terser 压缩并剔除调试日志（等价原 @rollup/plugin-terser 配置）
       minify: isProd ? 'terser' : false,

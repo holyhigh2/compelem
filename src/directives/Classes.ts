@@ -36,7 +36,7 @@ export function normalizeClass(val: Record<string, boolean> | string | Array<Rec
  * 根据变量内容自动插入class，与静态class自动合并
  * @param styles 对象/数组/字符串
  */
-export const classes = directive(function Classes(clazz: Record<string, boolean | string> | Array<string> | string) {
+export const classes = /*#__PURE__*/ directive(function Classes(clazz: Record<string, boolean | string> | Array<string> | string) {
   return (pointNode: Node, [clazz]: [Record<string, boolean> | Array<string> | string]) => {
     applyClassDiff(pointNode as Element, ClassLastMap, normalizeClass(clazz));
   }

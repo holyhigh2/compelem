@@ -34,7 +34,7 @@ function applyBindStyle(el: HTMLElement, val: any, hasKey: boolean) {
  * 绑定属性到节点上，如果节点是组件会使用in操作符判断是否props
  * @param styles 对象/数组/字符串
  */
-export const bind = directive(function Bind(obj: Record<string, any>) {
+export const bind = /*#__PURE__*/ directive(function Bind(obj: Record<string, any>) {
   return (pointNode: Node, [obj]: [Record<string, any>], oldArgs: any[] | undefined, { renderComponent }: { renderComponent: CompElem }) => {
     let el = pointNode as HTMLElement
 
@@ -62,6 +62,19 @@ export const bind = directive(function Bind(obj: Record<string, any>) {
         }
         oldVals![k] = v
       })
+      // 上一轮有、这一轮没写的键必须收回：与 class / style 的移除语义一致
+      const prevKeys = Object.keys(oldVals!)
+      for (let i = 0; i < prevKeys.length; i++) {
+        const k = prevKeys[i]
+        if (Object.prototype.hasOwnProperty.call(obj, k)) continue
+        if (propDefs && propDefs[camelCase(k)]) {
+          if (!props) props = {}
+          props[k] = undefined
+        } else {
+          wAttr(el, k, null)
+        }
+        delete oldVals![k]
+      }
       if (props && isComp) (el as any).updateProps(props)
       return;
     }
@@ -83,8 +96,9 @@ export const bind = directive(function Bind(obj: Record<string, any>) {
           props[k] = v;
         } else {
           wAttr(el, k, v)
-          oldVals[k] = v
         }
+        // prop 也要记账：更新轮靠它做「消失键移除」
+        oldVals[k] = v
       })
       addUninitializedSubComponentProp(renderComponent, el, props)
     } else {

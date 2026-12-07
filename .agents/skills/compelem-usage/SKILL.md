@@ -353,17 +353,17 @@ setDefaults({
 ```json
 "exports": {
   ".": {
-    "development": { "types": "./dist-dev/index.d.ts", "import": "./dist-dev/index.esm.js", "require": "./dist-dev/index.cjs.js" },
-    "production":  { "types": "./dist/index.d.ts",     "import": "./dist/index.esm.js",     "require": "./dist/index.cjs.js" },
-    "import":  { "types": "./dist/index.d.ts", "default": "./dist/index.esm.js" },
-    "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs.js" }
+    "development": { "types": "./dist-dev/index.d.ts", "import": "./dist-dev/index.esm.js" },
+    "production":  { "types": "./dist/index.d.ts",     "import": "./dist/index.esm.js" },
+    "import":      { "types": "./dist/index.d.ts",     "default": "./dist/index.esm.js" }
   }
 }
 ```
 
-- `npm run build:prod` → `dist/` (terser-minified, `debug/info/log` dropped), esm + cjs
-- `npm run build:dev` → `dist-dev/` (unminified), esm + cjs + **UMD `compelem.umd.js`** (`window.compelem`; myfx global name is `myff`)
-- `npm run build` runs both; `npm run typecheck` runs `tsc --noEmit`. This repo has **no dev server and no dependency on `@compelem/compiler`** — probe pages and the Vite debug config live in the sibling private project `F:\github\compelem-harness` (`npm run dev` there serves :8818 with `compelem` aliased to `../compelem/src/index.ts`).
+- ESM-only: no `main`, no `require` conditions, no `*.cjs.js` artifacts. Bundlers (Vite/webpack/Rollup) and browsers consume the ESM build; there is no Node CJS entry.
+- `npm run build:prod` → `dist/` (terser-minified, `debug/info/log` dropped), esm
+- `npm run build:dev` → `dist-dev/` (unminified), esm + **UMD `compelem.umd.js`** (`window.compelem`; myfx global name is `myff`)
+- `npm run build` runs both; `npm run typecheck` runs `tsc --noEmit`; `npm test` runs vitest + happy-dom (pure logic, no browser); `npm run test:web` runs the Playwright suite in `test/browser/` against real Chrome. `@compelem/compiler` is **not** a dependency of this repo — only the web-test Vite config (`test/browser/vite.config.mts`) imports the sibling build `../compelem-compiler/dist/index.js` (build that repo first). Demo pages live in the sibling private project `F:\github\compelem-harness` (`npm run dev` there serves :8818 with `compelem` aliased to `../compelem/src/index.ts`).
 
 `myfx` stays external in every format.
 
@@ -460,6 +460,11 @@ npm run build       # prod + dev builds (dist/, dist-dev/)
 npm run build:prod  # minified
 npm run build:dev   # unminified + UMD
 npm run typecheck   # tsc --noEmit
-# dev server / probes live in ../compelem-harness:
-#   npm run dev · npm run probe:round4 · npm run probe:slot
+npm test            # vitest + happy-dom (no browser); needs dist/ (dist-artifact asserts the build)
+npm run test:unit   # vitest without dist-artifact — the only suite runnable before a build
+npm run test:web    # Playwright + local Chrome, test/browser
+npm run verify      # typecheck + build + test + test:web
+npm run check:pkg   # publint + attw + size-limit on the built package
+# demo pages live in ../compelem-harness:
+#   npm run dev
 ```

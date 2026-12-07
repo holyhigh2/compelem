@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <!-- 开了强制 TT，但没放行 compelem：策略建不出来 → 退回裸字符串 → 被 TT 拦 -->
+  <meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'; trusted-types 'none'">
+  <title>TT 演示 · 未放行策略</title>
+  <script>
+    window.__ttLogs = [];
+    window.__ttErrors = [];
+    for (const k of ['warn', 'error']) {
+      const orig = console[k].bind(console);
+      console[k] = function (...a) {
+        window.__ttLogs.push(a.map(String).join(' ').slice(0, 240));
+        return orig(...a);
+      };
+    }
+    addEventListener('error', function (e) {
+      window.__ttErrors.push(String(e.message).slice(0, 240));
+    });
+  </script>
+</head>
+<body>
+  <div id="host"></div>
+  <script type="module" src="./tt-frame.ts"></script>
+</body>
+</html>

@@ -33,7 +33,7 @@ const ActiveLeave = new WeakMap<Element, () => void>()
  * @param cbk 状态变更回调；也可直接传选项对象（等价于省略回调）
  * @param options 过渡选项：`transition` 非空时改为「淡出结束后再 display:none」
  */
-export const show = directive(function Show(isVisible: boolean, cbk?: Cbk | ShowOptions, options?: ShowOptions) {
+export const show = /*#__PURE__*/ directive(function Show(isVisible: boolean, cbk?: Cbk | ShowOptions, options?: ShowOptions) {
   return (pointNode: Node, [condi, rawCbk, rawOptions]: any[], oldArgs: any[] | undefined, meta?: any) => {
     if (oldArgs && condi === oldArgs[0]) return
 

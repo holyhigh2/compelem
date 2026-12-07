@@ -1,31 +1,54 @@
 {
   "name": "compelem",
-  "version": "0.30.0-beta.14",
+  "version": "0.30.0-beta.15",
   "description": "A modern, reactive, fast, lightweight and flexible lib for building web components",
-  "main": "dist/index.cjs.js",
   "module": "dist/index.esm.js",
   "types": "dist/index.d.ts",
+  "sideEffects": false,
   "exports": {
     ".": {
       "development": {
         "types": "./dist-dev/index.d.ts",
-        "import": "./dist-dev/index.esm.js",
-        "require": "./dist-dev/index.cjs.js"
+        "import": "./dist-dev/index.esm.js"
       },
       "production": {
         "types": "./dist/index.d.ts",
-        "import": "./dist/index.esm.js",
-        "require": "./dist/index.cjs.js"
+        "import": "./dist/index.esm.js"
       },
       "import": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.esm.js"
-      },
-      "require": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.cjs.js"
       }
-    }
+    },
+    "./signal": {
+      "development": {
+        "types": "./dist-dev/signal.d.ts",
+        "import": "./dist-dev/signal.esm.js"
+      },
+      "production": {
+        "types": "./dist/signal.d.ts",
+        "import": "./dist/signal.esm.js"
+      },
+      "import": {
+        "types": "./dist/signal.d.ts",
+        "default": "./dist/signal.esm.js"
+      }
+    },
+    "./resource": {
+      "development": {
+        "types": "./dist-dev/resource.d.ts",
+        "import": "./dist-dev/resource.esm.js"
+      },
+      "production": {
+        "types": "./dist/resource.d.ts",
+        "import": "./dist/resource.esm.js"
+      },
+      "import": {
+        "types": "./dist/resource.d.ts",
+        "default": "./dist/resource.esm.js"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "author": "holyhigh2",
   "license": "MIT",
@@ -48,30 +71,59 @@
     ".agents/"
   ],
   "scripts": {
-    "lint": "eslint src/**",
     "build": "npm run build:prod && npm run build:dev",
-    "build:prod": "vite build --mode production",
-    "build:dev": "vite build --mode development",
+    "build:prod": "vite build --mode production && vite build --mode production-entries",
+    "build:dev": "vite build --mode development && vite build --mode development-entries",
     "typecheck": "tsc --noEmit",
-    "prepack": "npm run typecheck && npm run build",
-    "pack": "npm pack"
+    "test": "vitest run",
+    "test:unit": "vitest run --exclude test/dist-artifact.test.ts",
+    "test:watch": "vitest --exclude test/dist-artifact.test.ts",
+    "test:web": "playwright test",
+    "dev:pages": "vite --config test/browser/vite.config.mts --open /pages/playground.html",
+    "verify": "npm run typecheck && npm run build && npm test && npm run test:web",
+    "check:pkg": "publint && attw --pack . --profile esm-only --ignore-rules unexpected-module-syntax && size-limit",
+    "prepack": "npm run typecheck && npm run build && npm test"
   },
+  "size-limit": [
+    {
+      "name": "root",
+      "path": "dist/index.esm.js",
+      "limit": "28 KB"
+    },
+    {
+      "name": "signal",
+      "path": "dist/signal.esm.js",
+      "limit": "2.5 KB"
+    },
+    {
+      "name": "resource",
+      "path": "dist/resource.esm.js",
+      "limit": "3 KB"
+    }
+  ],
   "peerDependencies": {
     "myfx": "^2.0.0"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@playwright/test": "^1.65.2",
+    "@size-limit/preset-small-lib": "^14.3.0",
     "@types/node": "^26.4.1",
     "@typescript-eslint/eslint-plugin": "8.23.0",
     "@typescript-eslint/parser": "^8.23.0",
     "eslint": "9.19.0",
     "eslint-config-prettier": "^10.0.1",
+    "happy-dom": "^21.0.4",
     "myfx": "^2.0.0",
     "prettier": "^2.8.3",
+    "publint": "^0.3.25",
     "sass": "^1.72.0",
+    "size-limit": "^14.3.0",
     "terser": "^5.51.2",
     "tslib": "^2.8.1",
     "typescript": "^5.7.3",
     "vite": "^8.3.0",
-    "vite-plugin-dts": "^5.1.1"
+    "vite-plugin-dts": "^5.1.1",
+    "vitest": "^5.1.2"
   }
 }

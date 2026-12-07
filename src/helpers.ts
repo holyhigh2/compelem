@@ -1,4 +1,4 @@
-import { isArray, isBoolean, isDefined, isNil, isNull, isObject, isString, join, kebabCase, map, trim } from "myfx";
+import { isArray, isBoolean, isDefined, isNil, isNull, isObject, isString, join, kebabCase, map } from "myfx";
 import { CompElem } from "./CompElem";
 import { Constructor, PropOption } from "./types";
 import { camelCaseCached, convertValue, getBooleanValue, isBooleanProp, kebabCaseCached, showTagError, typeNameLower } from "./utils";
@@ -105,14 +105,15 @@ export class CompElemHelper {
     }
     return snap
   }
-  static updateAttribute(comp: CompElem<any>, propDef: PropOption, key: string, val: string | null) {
+  static updateAttribute(comp: CompElem<any>, propDef: PropOption, key: string, val: any) {
+    if (typeof val === 'function') return
     if (val == null || Number.isNaN(val as any)) {
       const k0 = kebabCaseCached(key)
       if (comp.hasAttribute(k0)) comp.removeAttribute(k0)
       return
     }
     let k = kebabCaseCached(key)
-    let v = trim(val)
+    let v = String(val)
     if (isBooleanProp(propDef.type)) {
       v = getBooleanValue(val)
       if (isBoolean(v)) {

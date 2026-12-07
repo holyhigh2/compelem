@@ -1,5 +1,6 @@
-import { includes, remove, size } from "myfx";
+﻿import { includes, remove, size } from "myfx";
 import { CompElem } from "../CompElem";
+import { batch } from "../signal";
 import { showError, showWarn } from "../utils";
 import { EvHadler } from "./event";
 /*************************************************************
@@ -23,8 +24,13 @@ const AllOutsideClickEls: Array<[Node, ExtHandler]> = [];
 const AllOutsideDblClickEls: Array<[Node, ExtHandler]> = [];
 const ResizeTargetInitSet = new WeakSet()
 //兼容 SSR/测试环境
-const resizeObserver: ResizeObserver | undefined = typeof ResizeObserver !== "undefined"
-  ? new ResizeObserver((entries) => {
+/**
+ * 惰性创建 `ResizeObserver`（首个 `@resize` 登记时才建）
+ */
+let resizeObserver: ResizeObserver | undefined
+function getResizeObserver(): ResizeObserver {
+  if (resizeObserver) return resizeObserver
+  const observer: ResizeObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
       const contentBoxSize = Array.isArray(entry.contentBoxSize)
         ? entry.contentBoxSize[0]
@@ -38,28 +44,40 @@ const resizeObserver: ResizeObserver | undefined = typeof ResizeObserver !== "un
         continue
       }
       let cbks = AllResizeEls.get(entry.target)
-      if (cbks) {
-        cbks.forEach(cbk => {
-          cbk({ target: entry.target, contentBoxSize, borderBoxSize, type: 'resize' } as any)
-        })
+      if (!cbks) continue
+      // 节点已离开文档却没走 destroy（被框架外代码摘掉）：登记表会钉住节点与回调闭包，
+      // 且回调还会继续触发。ResizeObserver 强持有 target，必须主动 unobserve。
+      if (!entry.target.isConnected) {
+        observer.unobserve(entry.target)
+        ResizeTargetInitSet.delete(entry.target)
+        AllResizeEls.delete(entry.target)
+        continue
       }
+      // 快照派发：once 回调会在派发中摘自己（就地 splice 会漏掉后一项）；
+      // 每个回调独立隔离，一个抛错不打断其余登记
+      const list = cbks.slice()
+      // 同一节点多个 resize 回调共用一个 batch：一次事件只 flush 一轮
+      batch(() => {
+        for (let i = 0; i < list.length; i++) {
+          try {
+            list[i]({ target: entry.target, contentBoxSize, borderBoxSize, type: 'resize' } as any)
+          } catch (err) {
+            showError('resize handler', err)
+          }
+        }
+      })
     }
   })
-  : undefined;
+  resizeObserver = observer
+  return observer
+}
 function addResize(node: Element, cbk: EvHadler, _component: CompElem<any>, isOnce: boolean) {
-  if (!resizeObserver) {
-    if (process.env.DEV) {
-      showError(`ResizeObserver is not defined`)
-    }
-    return
-  }
+  const observer = getResizeObserver()
   let cbks = AllResizeEls.get(node)
   if (!cbks) {
     cbks = []
     AllResizeEls.set(node, cbks)
   }
-
-  let observer = resizeObserver!
 
   if (isOnce) {
     let fn = cbk
@@ -74,16 +92,19 @@ function addResize(node: Element, cbk: EvHadler, _component: CompElem<any>, isOn
   }
   cbks.push(cbk)
 
-  resizeObserver.observe(node);
+  observer.observe(node);
 
   //record
+  let obs: ResizeObserver | null = observer
+  let nd: Element | null = node
   return (toRemove = false) => {
     remove(cbks, c => c === cbk)
     if (size(cbks) < 1) {
-      observer.unobserve(node)
-      AllResizeEls.delete(node)
+      obs!.unobserve(nd!)
+      AllResizeEls.delete(nd!)
       if (toRemove) {
-        observer = node = null as any
+        obs = null
+        nd = null
       }
     }
   }
@@ -103,6 +124,8 @@ type MutationReg = {
    * 本节点当前生效的 observe 选项
    */
   opts: MutationObserverInit
+  /** 已安排「离开文档」复核的微任务，避免同一轮重复排队 */
+  ds?: boolean
 }
 const AllMutationEls = new WeakMap<Element, MutationReg>;
 /** 摘掉本回调在该节点上的全部槽位登记；最后一个登记被摘走时断开观测 */
@@ -125,64 +148,88 @@ const onMutations = (mutations: MutationRecord[], observer: MutationObserver) =>
   const regNode = ObserverNodeMap.get(observer) as Element
   const reg = AllMutationEls.get(regNode)
   if (!reg) return
-  for (let i = 0; i < mutations.length; i++) {
-    const mutation = mutations[i];
-    let slotKey: MutationType
-    switch (mutation.type as string) {
-      case "childList":
-        slotKey = MutationType.Child
-        break;
-      case "attributes":
-        slotKey = MutationType.Attr
-        break;
-      case "characterData":
-        slotKey = MutationType.Char
-        break;
-      default:
-        continue
-    }
-
-    const isDeep = mutation.type === 'characterData'
-      ? mutation.target.parentNode !== regNode
-      : mutation.target !== regNode
-    const cbs = isDeep ? undefined : reg.map[slotKey]
-    const treeCbs = reg.map[MutationType.Tree]
-    if (!cbs && !treeCbs) continue
-    const detail: Record<string, any> = {
-      target: mutation.target,
-      type: slotKey as string,
-      // 组合修饰符单 handler 按 type+deep 分支：tree 槽也会收到深层 attr/child 记录，
-      // 仅凭 type 无法区分「浅层进具体槽」与「深层只进 tree 槽」
-      deep: isDeep
-    }
-    if (mutation.type === "childList") {
-      detail.addedNodes = mutation.addedNodes
-      detail.removedNodes = mutation.removedNodes
-    } else if (mutation.type === "attributes") {
-      detail.attributeName = mutation.attributeName
-      detail.oldValue = mutation.oldValue
-    } else {
-      detail.oldValue = mutation.oldValue
-    }
-    // 组合修饰符（@mutate.attr.tree）把同一 handler 登记进多个槽：按记录去重，
-    // 每条记录对同一 handler 只调一次（回调内按 detail.type + detail.deep 分支）
-    const unique: ExtHandler[] = []
-    if (treeCbs) for (let ci = 0; ci < treeCbs.length; ci++) {
-      const fn = treeCbs[ci]
-      if (!cbs || !cbs.includes(fn)) unique.push(fn)
-    }
-    if (cbs) for (let ci = 0; ci < cbs.length; ci++) unique.push(cbs[ci])
-    // 倒序遍历：once 回调会就地摘除自己，正序会漏掉后一项
-    for (let ci = unique.length - 1; ci >= 0; ci--) unique[ci](detail)
-  }
-}
-function addMutation(node: Element, cbk: EvHadler, parts: string[], _component: CompElem<any>, isOnce: boolean) {
-  if (typeof MutationObserver === "undefined") {
-    if (process.env.DEV) {
-      showError(`MutationObserver is not defined`)
+  // 已离开文档却没走 destroy：断开观测并摘表（登记表强引用节点与其回调闭包）。
+  // 但 reparent 会短暂移出文档：延迟到微任务复核，仍在文档外才真正摘除，
+  // 否则重新插回后 @mutate 永久失效。
+  if (regNode !== undefined && !regNode.isConnected) {
+    if (!reg.ds) {
+      reg.ds = true
+      const target = regNode
+      const ownerReg = reg
+      Promise.resolve().then(() => {
+        ownerReg.ds = false
+        if (AllMutationEls.get(target) !== ownerReg) return
+        if (!target.isConnected) {
+          ownerReg.observer.disconnect()
+          AllMutationEls.delete(target)
+        }
+      })
     }
     return
   }
+  // 一次 observe 批次里的全部记录共用一个 batch：同一事件（一次 DOM 变更）命中的
+  // 多个 mutate 监听只 flush 一轮，与视图事件「一次事件一轮 flush」口径对齐
+  batch(() => {
+    for (let i = 0; i < mutations.length; i++) {
+      const mutation = mutations[i];
+      let slotKey: MutationType
+      switch (mutation.type as string) {
+        case "childList":
+          slotKey = MutationType.Child
+          break;
+        case "attributes":
+          slotKey = MutationType.Attr
+          break;
+        case "characterData":
+          slotKey = MutationType.Char
+          break;
+        default:
+          continue
+      }
+
+      const isDeep = mutation.type === 'characterData'
+        ? mutation.target.parentNode !== regNode
+        : mutation.target !== regNode
+      const cbs = isDeep ? undefined : reg.map[slotKey]
+      const treeCbs = reg.map[MutationType.Tree]
+      if (!cbs && !treeCbs) continue
+      const detail: Record<string, any> = {
+        target: mutation.target,
+        type: slotKey as string,
+        // 组合修饰符单 handler 按 type+deep 分支：tree 槽也会收到深层 attr/child 记录，
+        // 仅凭 type 无法区分「浅层进具体槽」与「深层只进 tree 槽」
+        deep: isDeep
+      }
+      if (mutation.type === "childList") {
+        detail.addedNodes = mutation.addedNodes
+        detail.removedNodes = mutation.removedNodes
+      } else if (mutation.type === "attributes") {
+        detail.attributeName = mutation.attributeName
+        detail.oldValue = mutation.oldValue
+      } else {
+        detail.oldValue = mutation.oldValue
+      }
+      // 组合修饰符（@mutate.attr.tree）把同一 handler 登记进多个槽：按记录去重，
+      // 每条记录对同一 handler 只调一次（回调内按 detail.type + detail.deep 分支）
+      const unique: ExtHandler[] = []
+      if (treeCbs) for (let ci = 0; ci < treeCbs.length; ci++) {
+        const fn = treeCbs[ci]
+        if (!cbs || !cbs.includes(fn)) unique.push(fn)
+      }
+      if (cbs) for (let ci = 0; ci < cbs.length; ci++) unique.push(cbs[ci])
+      // 倒序遍历：once 回调会就地摘除自己，正序会漏掉后一项
+      for (let ci = unique.length - 1; ci >= 0; ci--) {
+        // 逐个隔离：一个 mutate 回调抛错不打断同节点其余登记，也不冒泡到 MutationObserver
+        try {
+          unique[ci](detail)
+        } catch (err) {
+          showError('mutate handler', err)
+        }
+      }
+    }
+  })
+}
+function addMutation(node: Element, cbk: EvHadler, parts: string[], _component: CompElem<any>, isOnce: boolean) {
   let child = includes(parts, 'child')
   let attr = includes(parts, 'attr')
   let char = includes(parts, 'char')
@@ -256,24 +303,65 @@ function addMutation(node: Element, cbk: EvHadler, parts: string[], _component: 
 /**
  * 外部点击派发
  */
+/** 已安排微任务复核的 outside 列表（同一列表一轮只排一次） */
+const SweepingOutsideLists = new WeakSet<Array<unknown>>()
+/**
+ * reparent 会短暂移出文档：先不摘表，微任务后仍在文档外才真正摘除，
+ * 否则重新插回后 `@outside` 永久失效。永久移除的节点也不会漏清。
+ */
+function scheduleOutsideSweep(list: Array<[Node, ExtHandler]>) {
+  if (SweepingOutsideLists.has(list)) return
+  SweepingOutsideLists.add(list)
+  Promise.resolve().then(() => {
+    SweepingOutsideLists.delete(list)
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (!(list[i][0] as Element).isConnected) list.splice(i, 1)
+    }
+  })
+}
 function dispatchOutside(list: Array<[Node, ExtHandler]>, e: Event, modifier: string) {
   if (list.length === 0) return
   const onPath: Set<EventTarget> = new Set(e.composedPath())
   // 倒序遍历：once 回调会就地摘除自己，正序会漏掉后一项
-  for (let i = list.length - 1; i >= 0; i--) {
-    const [node, cbk] = list[i]
-    if (onPath.has(node)) continue
-    cbk({ type: 'outside', target: node, modifier, event: e })
-  }
+  // 整趟一个 batch：同一次点击命中的多个 outside 监听只 flush 一轮
+  batch(() => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const [node, cbk] = list[i]
+      // 节点已离开文档却没走 destroy：登记表同时钉住节点与回调闭包，且回调继续触发。
+      // 本次不派发，但延后到微任务再判定是否永久移除（区分 reparent）。
+      if (!(node as Element).isConnected) {
+        scheduleOutsideSweep(list)
+        continue
+      }
+      if (onPath.has(node)) continue
+      try {
+        cbk({ type: 'outside', target: node, modifier, event: e })
+      } catch (err) {
+        showError('outside handler (' + modifier + ')', err)
+      }
+    }
+  })
 }
 //兼容 SSR/测试
-if (typeof document !== "undefined") {
+let outsideListenersInstalled = false
+/**
+ * 惰性安装 document 上的 outside 派发器。
+ *
+ * 不能在模块顶层直接 `document.addEventListener`：那是一条**顶层副作用**，会让
+ * 打包器认为整个事件模块（以及它拖着的 render/CompElem）都不可摇除，
+ * `sideEffects: false` 随之失效——只 import `signal` 也会把事件与指令整套带进来。
+ */
+function ensureOutsideListeners() {
+  if (outsideListenersInstalled) return
+  outsideListenersInstalled = true
+  if (typeof document === "undefined") return
   document.addEventListener('mousedown', e => dispatchOutside(AllOutsideDownEls, e, 'mousedown'), false)
   document.addEventListener('click', e => dispatchOutside(AllOutsideClickEls, e, 'click'), false)
   document.addEventListener('dblclick', e => dispatchOutside(AllOutsideDblClickEls, e, 'dblclick'), false)
 }
 /** 注册进对应的外部事件表；once 时回调触发后自行摘表，不存活到组件释放 */
 function addOutside(list: Array<[Node, ExtHandler]>, node: Element, cbk: EvHadler, isOnce: boolean) {
+  ensureOutsideListeners()
   let entry: [Node, ExtHandler]
   const unregister = () => {
     const at = list.indexOf(entry)

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <title>Trusted Types 演示 · compelem</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px 28px 40px;
+      font: 14px/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #1a2333; background: #f6f7f9;
+    }
+    h1 { margin: 0 0 4px; font-size: 19px; letter-spacing: .2px; }
+    .lead { margin: 0 0 20px; color: #5b6675; max-width: 900px; }
+    .lead code { background: #eceef2; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
+    .panel { background: #fff; border: 1px solid #e3e6eb; border-radius: 12px; overflow: hidden; }
+    .panel > header { padding: 11px 14px; border-bottom: 1px solid #eef0f4; display: flex; gap: 8px; align-items: center; }
+    .tag { font: 600 11px/1 ui-monospace, monospace; padding: 4px 6px; border-radius: 5px; background: #eef1f6; color: #48566a; }
+    .panel h2 { margin: 0; font-size: 13.5px; font-weight: 650; }
+    .badge { margin-left: auto; font: 650 11.5px/1 system-ui; padding: 5px 8px; border-radius: 99px; background: #eceef2; color: #5b6675; }
+    .badge.ok { background: #e6f6ec; color: #14713c; }
+    .badge.bad { background: #fdecec; color: #a32626; }
+    iframe { display: block; width: 100%; height: 96px; border: 0; background: #fff; }
+    .csp { margin: 0; padding: 8px 14px; border-top: 1px dashed #eef0f4; background: #fafbfc;
+           font: 11.5px/1.5 ui-monospace, monospace; color: #64707f; word-break: break-all; }
+    .csp.empty { color: #9aa4b2; }
+    dl { margin: 0; padding: 10px 14px 12px; display: grid; grid-template-columns: 62px 1fr; gap: 3px 10px; font-size: 12.5px; }
+    dt { color: #78828f; }
+    dd { margin: 0; color: #1a2333; overflow-wrap: anywhere; }
+    dd.err { color: #a32626; font-family: ui-monospace, monospace; font-size: 11.5px; }
+    dd.warn { color: #8a6a12; font-family: ui-monospace, monospace; font-size: 11.5px; }
+    .mono { font-family: ui-monospace, monospace; font-size: 11.5px; }
+    footer { margin-top: 18px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+    button {
+      font: 600 12.5px/1 system-ui; padding: 8px 14px; border-radius: 8px;
+      border: 1px solid #d3d8e0; background: #fff; color: #1a2333; cursor: pointer;
+    }
+    button:hover { background: #f1f3f6; }
+    .note { color: #6a7482; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <h1>Trusted Types：同一段组件代码，三种文档策略</h1>
+  <p class="lead">
+    三格内容完全相同（同一份 <code>tt-frame.ts</code>，同一个 <code>&lt;tt-card&gt;</code> 组件），
+    只有文档的 CSP 不同。组件的首屏建树走编译产物的 <code>this._ceSetHTML(...)</code>
+    → <code>render/safe-html.ts</code> 的 <code>setHTML</code>；它惰性创建名为
+    <code>compelem</code> 的策略，建不出来就退回裸字符串写入。
+  </p>
+
+  <div class="grid">
+    <section class="panel">
+      <header><span class="tag">A</span><h2>无 CSP</h2><span class="badge" id="b-a">等待</span></header>
+      <iframe id="f-a" src="./tt-frame-none.html" title="无 CSP"></iframe>
+      <p class="csp empty">（未设置 Content-Security-Policy）</p>
+      <dl id="s-a"><dt>状态</dt><dd>加载中…</dd></dl>
+    </section>
+
+    <section class="panel">
+      <header><span class="tag">B</span><h2>强制 TT，未放行策略</h2><span class="badge" id="b-b">等待</span></header>
+      <iframe id="f-b" src="./tt-frame-block.html" title="trusted-types 'none'"></iframe>
+      <p class="csp">require-trusted-types-for 'script';<br>trusted-types 'none'</p>
+      <dl id="s-b"><dt>状态</dt><dd>加载中…</dd></dl>
+    </section>
+
+    <section class="panel">
+      <header><span class="tag">C</span><h2>强制 TT，放行 compelem</h2><span class="badge" id="b-c">等待</span></header>
+      <iframe id="f-c" src="./tt-frame-allow.html" title="trusted-types compelem"></iframe>
+      <p class="csp">require-trusted-types-for 'script';<br>trusted-types compelem</p>
+      <dl id="s-c"><dt>状态</dt><dd>加载中…</dd></dl>
+    </section>
+  </div>
+
+  <footer>
+    <button id="rerun" type="button">重跑</button>
+    <span class="note">
+      B 格的报错来自平台：<span class="mono">Failed to set the 'innerHTML' property … requires 'TrustedHTML'</span>；
+      同时能看到 compelem 自己那条「策略建不出来」的告警。
+    </span>
+  </footer>
+
+  <script>
+    var KEYS = [
+      { id: 'a', frame: 'f-a', badge: 'b-a', status: 's-a', value: 'none' },
+      { id: 'b', frame: 'f-b', badge: 'b-b', status: 's-b', value: 'none' },
+      { id: 'c', frame: 'f-c', badge: 'b-c', status: 's-c', value: 'compelem' }
+    ]
+    var report = {}
+    var allReady = false
+
+    function cut(s, n) {
+      s = String(s)
+      return s.length > n ? s.slice(0, n) + '…' : s
+    }
+
+    function row(dl, label, text, cls) {
+      var dt = document.createElement('dt')
+      var dd = document.createElement('dd')
+      dt.textContent = label
+      dd.textContent = text
+      if (cls) dd.className = cls
+      dl.append(dt, dd)
+    }
+
+    function paint(item, r) {
+      var badge = document.getElementById(item.badge)
+      var dl = document.getElementById(item.status)
+      var ok = !!r.rendered
+      badge.textContent = ok ? '✅ 已渲染' : '❌ 建树失败'
+      badge.className = 'badge ' + (ok ? 'ok' : 'bad')
+      dl.textContent = ''
+      row(dl, '强制 TT', r.enforced ? '是（裸字符串被拒）' : '否（无 CSP）')
+      row(dl, '策略', r.policyPath === 'allowed' ? 'compelem 可用'
+        : r.policyPath === 'blocked' ? 'compelem 被拒' : '不适用')
+      row(dl, '渲染', ok ? '卡片内容已进 shadow root' : 'shadow root ' + (r.hasRoot ? '存在但为空' : '未创建'))
+      row(dl, '高度', r.height + 'px')
+      if (ok) row(dl, '文本', cut(r.text, 42))
+      if (r.errors && r.errors.length) row(dl, '异常', cut(r.errors[0], 110), 'err')
+      if (r.warns && r.warns.length) row(dl, '告警', cut(r.warns[0], 110), 'warn')
+    }
+
+    function poll(times) {
+      var done = 0
+      KEYS.forEach(function (item) {
+        var frame = document.getElementById(item.frame)
+        var r = null
+        try { r = frame.contentWindow && frame.contentWindow.__ttResult } catch (e) { r = null }
+        if (r) { report[item.id] = r; paint(item, r); done++ }
+      })
+      if (done === KEYS.length) {
+        allReady = true
+        return
+      }
+      if (times > 60) return
+      setTimeout(function () { poll(times + 1) }, 100)
+    }
+
+    window.__ttReport = function () { return report }
+    Object.defineProperty(window, '__ttAllReady', { get: function () { return allReady } })
+
+    document.getElementById('rerun').addEventListener('click', function () {
+      // 重跑靠整体刷新：CSP 是文档级的，不能按 frame 换策略
+      location.reload()
+    })
+
+    poll(0)
+  </script>
+</body>
+</html>

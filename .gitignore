@@ -12,3 +12,6 @@ dev
 scripts
 .*/
 !.agents/
+!.github/
+test-results
+playwright-report

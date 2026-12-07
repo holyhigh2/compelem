@@ -18,8 +18,8 @@ export type TextSplitPlan = (number | number[])[]
  * 文档序遍历 `f` 的后代收集进 `nodes`；含占位符的文本节点按编译期计划原位切片。
  * 语义（trim/分段/空段丢弃）全在编译期，这里只做机械执行。
  *
- * `plan` 缺失只可能来自「旧编译器产物 + 新运行时」（旧产物是两参调用），此时必须
- * 立刻抛出可读错误：否则 `plan[pi++]` 会是 `undefined`，报一个与原因无关的 TypeError。
+ * `plan` 缺失来自两参调用形态的产物，此时必须立刻抛出可读错误：
+ * 否则 `plan[pi++]` 会是 `undefined`，报一个与原因无关的 TypeError。
  */
 export function walkSplitText(f: Node, nodes: Node[], plan?: TextSplitPlan): void {
   if (plan === undefined) {

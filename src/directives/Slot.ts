@@ -9,7 +9,7 @@ import { EnterPointType, TplFn } from "../types";
  * @param cbk 回调函数，函数接收插槽上定义得变量
  * @param slotName 插槽名词，默认default
  */
-export const slot = directive(function Slot(cbk: TplFn, slotName?: string) {
+export const slot = /*#__PURE__*/ directive(function Slot(cbk: TplFn, slotName?: string) {
   return (_pointNode: Node, [cbk, slotName]: any[], oldArgs: any[] | undefined, { renderComponent, slotComponent }: { renderComponent: CompElem, slotComponent: CompElem }) => {
     if (oldArgs) return
 

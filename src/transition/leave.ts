@@ -1,8 +1,7 @@
 /**
  * 离场（leave）运行时入口。
  *
- * 实现已与入场合并到 `./core`（同一条批量队列、同一次强制重排）；
- * 本模块只保留对外类型名与导出面，供既有 import 继续工作。
+ * 离场实现在 `./core`，与入场共用批量队列和强制重排；本模块提供类型名与导出面。
  */
 import type { TransitionSpec } from '../types'
 
@@ -20,5 +19,6 @@ export {
   whenTransitionEnds,
   stripViewKeyMarkers,
   runLeave,
+  cancelEnter,
 } from './core'
 export type { NormalizedSpec, TransitionInfo } from './core'

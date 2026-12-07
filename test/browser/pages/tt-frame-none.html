@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <title>TT 演示 · 无 CSP</title>
+  <script>
+    // 在模块之前挂捕获：compelem 的 DEV 告警与建树异常都要留痕
+    window.__ttLogs = [];
+    window.__ttErrors = [];
+    for (const k of ['warn', 'error']) {
+      const orig = console[k].bind(console);
+      console[k] = function (...a) {
+        window.__ttLogs.push(a.map(String).join(' ').slice(0, 240));
+        return orig(...a);
+      };
+    }
+    addEventListener('error', function (e) {
+      window.__ttErrors.push(String(e.message).slice(0, 240));
+    });
+  </script>
+</head>
+<body>
+  <div id="host"></div>
+  <script type="module" src="./tt-frame.ts"></script>
+</body>
+</html>

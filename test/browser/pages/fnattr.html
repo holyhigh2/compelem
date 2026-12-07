@@ -1,0 +1,10 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><link rel="icon" href="data:,"><title>function values must not leak into DOM</title></head>
+<body>
+  <fnattr-probe id="p"><div slot="body" class="light"></div></fnattr-probe>
+  <fnattr-initial id="i"><div slot="body" class="light2"></div></fnattr-initial>
+  <fnattr-chan id="c"></fnattr-chan>
+  <script type="module" src="./fnattr.ts"></script>
+</body>
+</html>

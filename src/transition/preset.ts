@@ -1,7 +1,7 @@
 import { css } from '../render/render'
 
 /**
- * 结构指令过渡的类契约（P1 运行时消费）。
+ * 结构指令过渡的类契约。
  *
  * 命名与 Vue 对齐，降低迁移成本：
  *   `${prefix}-enter-from` / `-enter-active` / `-enter-to`
@@ -19,7 +19,7 @@ import { css } from '../render/render'
  * 这份样式**不会自动注入**：结构指令的 DOM 位于组件 shadow root 内，
  * document 层的样式对它无效，必须显式给到组件。
  */
-export const TRANSITION_CSS = css`
+export const TRANSITION_CSS = /*#__PURE__*/ css`
 .ce-enter-from,.ce-leave-to{opacity:0}
 .ce-enter-active,.ce-leave-active{transition:opacity 180ms cubic-bezier(.4,0,.2,1)}
 
